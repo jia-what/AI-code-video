@@ -1,0 +1,980 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>序列3 · 大宅中央空调的低负荷之痛</title>
+<style>
+@font-face { font-family: NSC; font-weight: 500; src: url(node_modules/@fontsource/noto-sans-sc/files/noto-sans-sc-chinese-simplified-500-normal.woff2) format("woff2"); }
+@font-face { font-family: NSC; font-weight: 700; src: url(node_modules/@fontsource/noto-sans-sc/files/noto-sans-sc-chinese-simplified-700-normal.woff2) format("woff2"); }
+@font-face { font-family: STM; src: url(node_modules/@fontsource/share-tech-mono/files/share-tech-mono-latin-400-normal.woff2) format("woff2"); }
+* { margin: 0; padding: 0; }
+html, body { width: 1920px; height: 1080px; overflow: hidden; background: transparent; }
+canvas { display: block; width: 1920px; height: 1080px; }
+</style>
+</head>
+<body>
+<canvas id="c"></canvas>
+<script>
+// ───────────────────────────── 基础 ─────────────────────────────
+// 画面全部用 Canvas 2D 按时间 t 直接画出来：renderAt(t) 只依赖 t，任意帧可单独渲染。
+// 视觉语言对齐「牛顿顿顿」账号的 MG：近黑蓝灰底 + 白色细线稿 + 单一强调色辉光 + 等宽数码字体。
+const W = 1920, H = 1080, DPR = window.devicePixelRatio || 1;
+const cv = document.getElementById('c');
+cv.width = W * DPR; cv.height = H * DPR;
+const ctx = cv.getContext('2d');
+
+const C = {
+  line: '#e3ebf2', dim: 'rgba(160,178,194,.30)', gray: '#7f8c98',
+  ice: '#5cc8ff', amber: '#ffb547', red: '#ff5252', frost: '#d8f1ff',
+};
+const RGB = { ice: [92, 200, 255], amber: [255, 181, 71], red: [255, 82, 82], frost: [216, 241, 255], heat: [255, 120, 60] };
+const rgba = (c, a) => `rgba(${c[0]|0},${c[1]|0},${c[2]|0},${a})`;
+const mixc = (a, b, k) => [a[0] + (b[0] - a[0]) * k, a[1] + (b[1] - a[1]) * k, a[2] + (b[2] - a[2]) * k];
+
+const clamp = (x, a = 0, b = 1) => Math.min(b, Math.max(a, x));
+const lerp = (a, b, k) => a + (b - a) * k;
+const P = (t, a, b) => clamp((t - a) / (b - a));           // 时间段进度
+const eo = x => 1 - Math.pow(1 - x, 3);                     // outCubic
+const eo5 = x => 1 - Math.pow(1 - x, 5);
+const ei = x => x * x * x;
+const eio = x => x < .5 ? 4 * x * x * x : 1 - Math.pow(-2 * x + 2, 3) / 2;
+const back = x => { const c1 = 1.6, c3 = c1 + 1; return 1 + c3 * Math.pow(x - 1, 3) + c1 * Math.pow(x - 1, 2); };
+const fadeIO = (t, a, b, c, d) => Math.min(eo(P(t, a, b)), 1 - eio(P(t, c, d)));  // a→b 淡入，c→d 淡出
+// 可复现随机数
+function rng(seed) { let s = seed >>> 0; return () => ((s = (s * 1664525 + 1013904223) >>> 0) / 4294967296); }
+const noise = (x, k = 1) => Math.sin(x * 12.9898 * k) * .5 + Math.sin(x * 4.1414 * k + 1.3) * .3 + Math.sin(x * 23.1 * k + .7) * .2;
+
+// ───────────────────────────── 相机 ─────────────────────────────
+// 世界坐标 (cx,cy) 映射到屏幕 (tx,ty)，缩放 s
+let cam = { s: 1, cx: 0, cy: 0, tx: 0, ty: 0 };
+function setCam(s, cx, cy, tx, ty) { cam = { s, cx, cy, tx, ty }; }
+function applyCam() { ctx.setTransform(DPR * cam.s, 0, 0, DPR * cam.s, DPR * (cam.tx - cam.cx * cam.s), DPR * (cam.ty - cam.cy * cam.s)); }
+function screen() { ctx.setTransform(DPR, 0, 0, DPR, 0, 0); }
+const w2s = (x, y) => [cam.tx + (x - cam.cx) * cam.s, cam.ty + (y - cam.cy) * cam.s];
+const OVERVIEW = () => setCam(1.08, 915, 573, 760, 540);   // 全景：房子在左，供需条在右
+
+// ───────────────────────────── 绘图小工具 ─────────────────────────────
+function glow(color, blur) { ctx.shadowColor = color; ctx.shadowBlur = blur; }
+function noGlow() { ctx.shadowBlur = 0; ctx.shadowColor = 'transparent'; }
+function polyLen(pts) { let L = 0; for (let i = 1; i < pts.length; i++) L += Math.hypot(pts[i][0] - pts[i-1][0], pts[i][1] - pts[i-1][1]); return L; }
+function polyPath(pts, frac = 1) {
+  ctx.beginPath(); ctx.moveTo(pts[0][0], pts[0][1]);
+  const L = polyLen(pts) * frac; let acc = 0;
+  for (let i = 1; i < pts.length; i++) {
+    const [x0, y0] = pts[i-1], [x1, y1] = pts[i], d = Math.hypot(x1 - x0, y1 - y0);
+    if (acc + d >= L) { const r = d ? (L - acc) / d : 0; ctx.lineTo(x0 + (x1 - x0) * r, y0 + (y1 - y0) * r); return; }
+    ctx.lineTo(x1, y1); acc += d;
+  }
+}
+function strokePoly(pts, frac, color, width, blur = 0) {
+  if (frac <= 0) return;
+  ctx.save(); ctx.strokeStyle = color; ctx.lineWidth = width; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  if (blur) glow(color, blur);
+  polyPath(pts, frac); ctx.stroke(); ctx.restore();
+}
+const rectPts = (x, y, w, h) => [[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]];
+function text(str, x, y, o = {}) {
+  const { size = 30, mono = false, weight = 700, color = C.line, align = 'center', base = 'middle', alpha = 1, blur = 0, glowC } = o;
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha;
+  ctx.font = mono ? `${size}px STM` : `${weight} ${size}px NSC`;
+  ctx.textAlign = align; ctx.textBaseline = base; ctx.fillStyle = color;
+  if (blur) glow(glowC || color, blur);
+  ctx.fillText(str, x, y); ctx.restore();
+}
+
+// ───────────────────────────── 背景 ─────────────────────────────
+function background(t, night) {
+  screen();
+  const g = ctx.createRadialGradient(960, 470, 80, 960, 540, 1250);
+  g.addColorStop(0, rgba(mixc([24, 30, 38], [15, 21, 32], night), 1));
+  g.addColorStop(.55, rgba(mixc([13, 16, 21], [8, 11, 18], night), 1));
+  g.addColorStop(1, rgba([4, 6, 9], 1));
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+  // 白天左上角一点暖色环境光
+  const day = 1 - night;
+  if (day > 0) {
+    const w = ctx.createRadialGradient(260, 220, 0, 260, 220, 900);
+    w.addColorStop(0, rgba(RGB.amber, .10 * day)); w.addColorStop(1, rgba(RGB.amber, 0));
+    ctx.fillStyle = w; ctx.fillRect(0, 0, W, H);
+  }
+}
+function vignette() {
+  screen();
+  const v = ctx.createRadialGradient(960, 540, 520, 960, 540, 1150);
+  v.addColorStop(0, 'rgba(0,0,0,0)'); v.addColorStop(1, 'rgba(0,0,0,.55)');
+  ctx.fillStyle = v; ctx.fillRect(0, 0, W, H);
+}
+// 透视地面网格（世界坐标，跟着相机走）
+function floorGrid(alpha, y0 = 780) {
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha = alpha; ctx.lineWidth = 1.2;
+  for (let k = 1; k <= 9; k++) {
+    const y = y0 + 6 * Math.pow(k, 1.75);
+    ctx.strokeStyle = `rgba(150,175,195,${.16 * (1 - k / 10)})`;
+    ctx.beginPath(); ctx.moveTo(-200, y); ctx.lineTo(2200, y); ctx.stroke();
+  }
+  for (let x = -400; x <= 2300; x += 90) {
+    const d = Math.abs(x - 915) / 1300;
+    ctx.strokeStyle = `rgba(150,175,195,${.10 * (1 - d)})`;
+    ctx.beginPath(); ctx.moveTo(x, y0); ctx.lineTo(915 + (x - 915) * 1.9, y0 + 300); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// ───────────────────────────── 房子（侧剖面线稿） ─────────────────────────────
+const ROOMS = {
+  living: [420, 580, 440, 200], dining: [860, 580, 360, 200],
+  master: [420, 380, 280, 200], second: [700, 380, 260, 200], study: [960, 380, 260, 200],
+};
+const ROOM_KEYS = ['living', 'dining', 'master', 'second', 'study'];
+const unitPos = k => { const [x, y, w] = ROOMS[k]; return [x + w / 2, y + 9]; };
+// 冷媒管：每段标明它给哪些房间供冷
+const PIPES = [
+  { pts: [[1322, 680], [1322, 640], [1205, 640], [1205, 592]], feeds: ROOM_KEYS, trunk: true },
+  { pts: [[1205, 592], [1040, 592]], feeds: ['living', 'dining'] },
+  { pts: [[1040, 592], [640, 592]], feeds: ['living'] },
+  { pts: [[1205, 592], [1205, 392]], feeds: ['master', 'second', 'study'] },
+  { pts: [[1205, 392], [1090, 392]], feeds: ['master', 'second', 'study'] },
+  { pts: [[1090, 392], [830, 392]], feeds: ['master', 'second'] },
+  { pts: [[830, 392], [560, 392]], feeds: ['master'] },
+];
+const STRUCT = [
+  [[400, 366], [1240, 366], [1240, 380], [400, 380], [400, 366]],      // 屋面板
+  [[420, 380], [420, 580]],                                           // 二层左墙
+  [[1220, 380], [1220, 700]],                                         // 右墙（下方留门）
+  [[420, 580], [1220, 580]],                                          // 楼板
+  [[860, 580], [860, 780]], [[700, 380], [700, 580]], [[960, 380], [960, 580]],  // 隔墙
+  [[300, 780], [1560, 780]],                                          // 地面
+];
+const GLASS = [[420, 580], [420, 780]];                               // 客厅落地窗
+
+// 室外机
+function outdoorUnit(o) {
+  const { reveal = 1, angle = 0, color = C.line, alpha = 1, blur = 0 } = o;
+  if (reveal <= 0 || alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha;
+  strokePoly(rectPts(1290, 680, 120, 100), reveal, color, 3, blur);
+  strokePoly([[1298, 780], [1298, 786]], reveal, color, 3); strokePoly([[1402, 780], [1402, 786]], reveal, color, 3);
+  const fr = eo(P(reveal, .4, 1));
+  if (fr > 0) {
+    ctx.save(); ctx.globalAlpha *= fr; ctx.strokeStyle = color; ctx.lineWidth = 2.5; if (blur) glow(color, blur);
+    ctx.beginPath(); ctx.arc(1350, 730, 36, 0, Math.PI * 2); ctx.stroke();
+    ctx.lineWidth = 2;
+    for (let i = 0; i < 3; i++) {
+      const a = angle + i * Math.PI * 2 / 3;
+      ctx.beginPath(); ctx.moveTo(1350, 730);
+      ctx.quadraticCurveTo(1350 + Math.cos(a + .5) * 26, 730 + Math.sin(a + .5) * 26, 1350 + Math.cos(a) * 30, 730 + Math.sin(a) * 30);
+      ctx.stroke();
+    }
+    ctx.beginPath(); ctx.arc(1350, 730, 5, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+  ctx.restore();
+}
+
+// 室内机出风粒子
+function airflow(x, y, k, t, col = RGB.ice, scale = 1) {
+  if (k <= 0) return;
+  ctx.save(); ctx.lineWidth = 2.2; ctx.lineCap = 'round';
+  for (const side of [-1, 1]) for (let i = 0; i < 4; i++) {
+    const ph = (t * .9 + i / 4 + (side > 0 ? .13 : 0)) % 1;
+    const dx = side * .62, dy = 1, L = 78 * scale;
+    const sx = x + side * 26, sy = y + 6;
+    const px = sx + dx * L * ph, py = sy + dy * L * ph * .82;
+    ctx.strokeStyle = rgba(col, k * Math.sin(ph * Math.PI) * .9);
+    ctx.beginPath(); ctx.moveTo(px, py); ctx.lineTo(px + dx * 12, py + dy * 10); ctx.stroke();
+  }
+  ctx.restore();
+}
+
+// 整栋房子。S 里每项都可省略
+function drawHouse(S, t) {
+  const { reveal = 1, alpha = 1, fills = {}, units = {}, pipeReveal = 1, broken = 0, fan = 0, unitColor = C.line, unitBlur = 0,
+          flowCol = RGB.ice, nodes = 0, doorOpen = 0, glass = 1, grid = 1 } = S;
+  if (alpha <= 0) return;
+  ctx.save(); ctx.globalAlpha *= alpha;
+  floorGrid(grid * reveal);
+  // 房间填色
+  for (const k of ROOM_KEYS) {
+    const f = fills[k]; if (!f || f[1] <= 0) continue;
+    const [x, y, w, h] = ROOMS[k];
+    const g = ctx.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, rgba(f[0], f[1] * 1.35)); g.addColorStop(1, rgba(f[0], f[1] * .55));
+    ctx.fillStyle = g; ctx.fillRect(x + 2, y + 2, w - 4, h - 4);
+  }
+  // 结构线
+  STRUCT.forEach((pts, i) => strokePoly(pts, eo(P(reveal, i * .05, .55 + i * .05)), C.line, 3));
+  // 落地窗：双线 + 竖梃
+  const gr = eo(P(reveal, .2, .8));
+  if (gr > 0) {
+    ctx.save(); ctx.globalAlpha *= glass;
+    strokePoly([[416, 580], [416, 780]], gr, 'rgba(150,215,255,.9)', 2);
+    strokePoly([[424, 580], [424, 780]], gr, 'rgba(150,215,255,.9)', 2);
+    for (let y = 620; y < 780; y += 40) strokePoly([[416, y], [424, y]], gr, 'rgba(150,215,255,.7)', 1.5);
+    ctx.restore();
+  }
+  // 门（右墙下方）
+  const dp = eo(P(reveal, .4, .9));
+  if (dp > 0) {
+    ctx.save(); ctx.strokeStyle = C.line; ctx.lineWidth = 3; ctx.globalAlpha *= dp;
+    const a = -doorOpen * 1.2;
+    ctx.beginPath(); ctx.moveTo(1220, 700); ctx.lineTo(1220 + Math.sin(-a) * 0 + Math.cos(Math.PI / 2 + a) * 0, 700); ctx.stroke();
+    ctx.translate(1220, 780); ctx.rotate(a);
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -80); ctx.stroke();
+    ctx.restore();
+  }
+  // 冷媒管
+  PIPES.forEach((pp, i) => {
+    const r = eo(P(pipeReveal, i / PIPES.length * .8, i / PIPES.length * .8 + .3));
+    if (r <= 0) return;
+    strokePoly(pp.pts, r, 'rgba(160,178,194,.45)', 3);
+    const lit = Math.max(...pp.feeds.map(k => units[k] || 0));
+    const isBroken = pp.trunk && broken > 0;
+    if (lit > 0 && r >= 1 && !isBroken) {
+      ctx.save(); ctx.globalAlpha *= lit;
+      ctx.setLineDash([16, 12]); ctx.lineDashOffset = -t * 70;
+      strokePoly(pp.pts, 1, rgba(flowCol, 1), 3.5, 14);
+      ctx.restore();
+    }
+    if (isBroken) {
+      ctx.save();
+      strokePoly(pp.pts, 1, rgba(RGB.red, broken), 3.5, 16);
+      // 断口
+      const g = 14 * broken;
+      ctx.globalCompositeOperation = 'destination-out';
+      ctx.fillStyle = '#000'; ctx.fillRect(1262 - g, 630, 2 * g, 20);
+      ctx.restore();
+    }
+  });
+  // 室内机
+  for (const k of ROOM_KEYS) {
+    const [ux, uy] = unitPos(k), on = units[k] || 0;
+    const ur = eo(P(pipeReveal, .2, .7));
+    if (ur <= 0) continue;
+    ctx.save(); ctx.globalAlpha *= ur;
+    ctx.strokeStyle = on > .05 ? rgba(mixc([227, 235, 242], flowCol, on), 1) : C.line;
+    ctx.lineWidth = 2.5; if (on > .05) glow(rgba(flowCol, 1), 10 * on);
+    ctx.strokeRect(ux - 32, uy - 5, 64, 11);
+    ctx.restore();
+    airflow(ux, uy, on, t + ux * .001, flowCol);
+    if (nodes > 0) {
+      ctx.save(); ctx.globalAlpha *= nodes;
+      ctx.beginPath(); ctx.arc(ux, uy + 36, 11, 0, Math.PI * 2);
+      if (on > .5) { ctx.fillStyle = rgba(flowCol, 1); glow(rgba(flowCol, 1), 20); ctx.fill(); }
+      else { ctx.strokeStyle = 'rgba(160,178,194,.8)'; ctx.lineWidth = 3; ctx.stroke(); }
+      ctx.restore();
+    }
+  }
+  outdoorUnit({ reveal: eo(P(reveal, .3, 1)), angle: fan, color: unitColor, blur: unitBlur });
+  ctx.restore();
+}
+
+// ───────────────────────────── 图标 ─────────────────────────────
+function sun(x, y, r, a) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.strokeStyle = C.amber; ctx.lineWidth = 3; ctx.lineCap = 'round'; glow(C.amber, 22);
+  ctx.beginPath(); ctx.arc(x, y, r, 0, Math.PI * 2); ctx.stroke();
+  for (let i = 0; i < 8; i++) { const an = i * Math.PI / 4; ctx.beginPath(); ctx.moveTo(x + Math.cos(an) * (r + 12), y + Math.sin(an) * (r + 12)); ctx.lineTo(x + Math.cos(an) * (r + 26), y + Math.sin(an) * (r + 26)); ctx.stroke(); }
+  ctx.restore();
+}
+function moon(x, y, r, a) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.strokeStyle = C.frost; ctx.lineWidth = 3; glow(C.ice, 18);
+  ctx.beginPath(); ctx.arc(x, y, r, Math.PI * .35, Math.PI * 1.65, false);
+  ctx.arc(x + r * .55, y - r * .1, r * .82, Math.PI * 1.42, Math.PI * .58, true); ctx.closePath(); ctx.stroke();
+  ctx.restore();
+}
+function snowflake(x, y, r, a, col = C.frost, lw = 3) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.lineCap = 'round'; glow(C.ice, 14);
+  for (let i = 0; i < 6; i++) {
+    const an = i * Math.PI / 3, cx = Math.cos(an), sy = Math.sin(an);
+    ctx.beginPath(); ctx.moveTo(x, y); ctx.lineTo(x + cx * r, y + sy * r); ctx.stroke();
+    const mx = x + cx * r * .58, my = y + sy * r * .58;
+    for (const s of [-1, 1]) { const b = an + s * .7; ctx.beginPath(); ctx.moveTo(mx, my); ctx.lineTo(mx + Math.cos(b) * r * .3, my + Math.sin(b) * r * .3); ctx.stroke(); }
+  }
+  ctx.restore();
+}
+function oilDrop(x, y, s, a) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); ctx.scale(s, s);
+  ctx.strokeStyle = C.amber; ctx.lineWidth = 3 / s; glow(C.amber, 14);
+  ctx.beginPath(); ctx.moveTo(0, -24); ctx.bezierCurveTo(10, -10, 18, 0, 18, 8); ctx.arc(0, 8, 18, 0, Math.PI, false); ctx.bezierCurveTo(-18, 0, -10, -10, 0, -24); ctx.stroke();
+  ctx.beginPath(); ctx.arc(-6, 10, 7, Math.PI * .6, Math.PI * 1.1); ctx.stroke();
+  ctx.restore();
+}
+function shakeIcon(x, y, s, a, t) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); ctx.scale(s, s);
+  ctx.strokeStyle = C.amber; ctx.lineWidth = 3 / s; ctx.lineCap = 'round'; ctx.lineJoin = 'round'; glow(C.amber, 14);
+  ctx.beginPath();
+  for (let i = 0; i <= 40; i++) { const xx = -26 + i * 1.3, yy = Math.sin(i * .9 + t * 30) * 9 * Math.sin(i / 40 * Math.PI); i ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); }
+  ctx.stroke(); ctx.restore();
+}
+function warnTri(x, y, s, a) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); ctx.scale(s, s);
+  ctx.strokeStyle = C.red; ctx.fillStyle = C.red; ctx.lineWidth = 4; ctx.lineJoin = 'round'; glow(C.red, 20);
+  ctx.beginPath(); ctx.moveTo(0, -30); ctx.lineTo(28, 20); ctx.lineTo(-28, 20); ctx.closePath(); ctx.stroke();
+  ctx.fillRect(-2.5, -12, 5, 18); ctx.beginPath(); ctx.arc(0, 12, 3, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+// 人形图标（站立/行走）
+function person(x, y, h, a, walk = 0, col = C.line) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); const s = h / 100; ctx.scale(s, s);
+  ctx.strokeStyle = col; ctx.lineWidth = 6; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const sw = Math.sin(walk) * 14, bob = Math.abs(Math.cos(walk)) * 3;
+  ctx.translate(0, -bob);
+  ctx.beginPath(); ctx.arc(0, -86, 12, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, -70); ctx.lineTo(0, -32); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, -32); ctx.lineTo(sw, 0); ctx.moveTo(0, -32); ctx.lineTo(-sw, 0); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(0, -62); ctx.lineTo(-sw * .9, -38); ctx.moveTo(0, -62); ctx.lineTo(sw * .9, -38); ctx.stroke();
+  ctx.restore();
+}
+// 定位钉 + 床（酒店）
+function hotelPin(x, y, s, a) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); ctx.scale(s, s);
+  ctx.strokeStyle = C.line; ctx.lineWidth = 4; ctx.lineJoin = 'round'; glow(C.ice, 22);
+  ctx.beginPath(); ctx.moveTo(0, 0);
+  ctx.bezierCurveTo(-14, -26, -46, -46, -46, -82); ctx.arc(0, -82, 46, Math.PI, 0, false); ctx.bezierCurveTo(46, -46, 14, -26, 0, 0); ctx.stroke();
+  noGlow(); ctx.lineWidth = 3.5; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-24, -66); ctx.lineTo(-24, -96); ctx.moveTo(-24, -76); ctx.lineTo(24, -76); ctx.lineTo(24, -66); ctx.stroke();
+  ctx.beginPath(); ctx.arc(-12, -86, 6, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-2, -84); ctx.lineTo(18, -84); ctx.quadraticCurveTo(24, -84, 24, -78); ctx.stroke();
+  ctx.restore();
+}
+function priceTag(x, y, s, a, ang) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y);
+  ctx.strokeStyle = C.gray; ctx.lineWidth = 2;
+  ctx.rotate(ang);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, 40 * s); ctx.stroke();
+  ctx.translate(0, 40 * s); ctx.scale(s, s);
+  ctx.strokeStyle = C.amber; ctx.lineWidth = 3.5 / s; ctx.lineJoin = 'round'; glow(C.amber, 16);
+  ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(34, 26); ctx.lineTo(34, 110); ctx.lineTo(-34, 110); ctx.lineTo(-34, 26); ctx.closePath(); ctx.stroke();
+  ctx.beginPath(); ctx.arc(0, 26, 6, 0, Math.PI * 2); ctx.stroke();
+  noGlow();
+  ctx.font = '52px STM'; ctx.fillStyle = C.amber; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('¥', 0, 72);
+  ctx.restore();
+}
+// 通用紧凑型电动车侧视线稿（非任何具体车型）
+const CAR = [[-200, 40], [-205, 10], [-190, -18], [-150, -30], [-95, -72], [40, -78], [120, -42], [190, -30], [208, 0], [205, 40]];
+function carOutline(x, y, s, reveal, a) {
+  if (a <= 0 || reveal <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); ctx.scale(s, s);
+  strokePoly(CAR, reveal, C.line, 3 / s);
+  strokePoly([[-205, 40], [-160, 40]], reveal, C.line, 3 / s); strokePoly([[-80, 40], [90, 40]], reveal, C.line, 3 / s); strokePoly([[170, 40], [205, 40]], reveal, C.line, 3 / s);
+  strokePoly([[-85, -62], [30, -66], [90, -36], [-110, -32], [-85, -62]], eo(P(reveal, .3, 1)), 'rgba(150,215,255,.8)', 2.5 / s);
+  strokePoly([[-5, -64], [-10, -34]], eo(P(reveal, .4, 1)), 'rgba(150,215,255,.8)', 2.5 / s);
+  const wr = eo(P(reveal, .5, 1));
+  if (wr > 0) {
+    ctx.strokeStyle = C.line; ctx.lineWidth = 3 / s; ctx.globalAlpha *= wr;
+    for (const wx of [-120, 130]) { ctx.beginPath(); ctx.arc(wx, 40, 36, 0, Math.PI * 2); ctx.stroke(); ctx.beginPath(); ctx.arc(wx, 40, 14, 0, Math.PI * 2); ctx.stroke(); }
+    // 小闪电：电动车
+    ctx.strokeStyle = C.ice; glow(C.ice, 12); ctx.lineWidth = 3 / s;
+    ctx.beginPath(); ctx.moveTo(-40, -20); ctx.lineTo(-52, 4); ctx.lineTo(-36, 4); ctx.lineTo(-48, 26); ctx.stroke();
+  }
+  ctx.restore();
+}
+function crown(x, y, s, a) {
+  if (a <= 0) return;
+  ctx.save(); ctx.globalAlpha *= a; ctx.translate(x, y); ctx.scale(s, s);
+  ctx.strokeStyle = C.amber; ctx.lineWidth = 4 / s; ctx.lineJoin = 'round'; glow(C.amber, 26);
+  ctx.beginPath(); ctx.moveTo(-60, 30); ctx.lineTo(-70, -30); ctx.lineTo(-32, 0); ctx.lineTo(0, -44); ctx.lineTo(32, 0); ctx.lineTo(70, -30); ctx.lineTo(60, 30); ctx.closePath(); ctx.stroke();
+  for (const px of [-70, 0, 70]) { ctx.beginPath(); ctx.arc(px, px ? -36 : -51, 6, 0, Math.PI * 2); ctx.stroke(); }
+  ctx.restore();
+}
+
+// ───────────────────────────── 时间轴 ─────────────────────────────
+// ① 0–4.5 白天峰值  ② 4.5–8.5 夜晚 / 下限  ③ 8.5–12 转速表  ④ 12–15 跑车画中画（素材后期合成）
+// ⑤ 15–19.5 启停循环  ⑥ 19.5–24 一拖五 / 800+ kWh / 电费截图  ⑦ 24–29 87%  ⑧ 29–35 分屏故障  ⑨ 35–40 收尾
+window.DURATION = 40;
+window.PIP = { x: 384, y: 186, w: 1152, h: 648, t0: 12.0, t1: 15.0 };    // 跑车素材的画中画位置（render.js 用）
+const CUES = [];                                                          // 可选音效轨的时间点
+const cue = (time, name, gain = 1) => CUES.push({ t: +time.toFixed(3), name, gain });
+
+// 每个房间在白天/夜里的状态
+const COOL_AT = { dining: 2.25, study: 2.4, living: 2.6, second: 2.6, master: 2.8 };
+const HEAT_AT = { living: .8, dining: 1.05, master: 1.0, second: 1.2, study: 1.35 };
+const OFF_AT = { living: 5.25, dining: 5.6, study: 5.95, second: 6.3 };
+const DEMAND_W = { living: .30, dining: .18, master: .18, second: .14, study: .12 };
+function roomOn(k, t) { return eo(P(t, COOL_AT[k], COOL_AT[k] + .45)) * (1 - (OFF_AT[k] ? eio(P(t, OFF_AT[k], OFF_AT[k] + .35)) : 0)); }
+function demand(t) { return ROOM_KEYS.reduce((s, k) => s + DEMAND_W[k] * roomOn(k, t), 0); }
+const FLOOR = .45;
+function supply(t) {
+  let v = Math.max(demand(t), FLOOR);
+  if (t > 5.95) v += .045 * Math.exp(-(t - 5.95) * 4.5) * Math.sin((t - 5.95) * 16);
+  return v;
+}
+// 风扇角度 = 转速对时间的积分
+function fanSpeed(t) {
+  if (t < 4.5) return 4 + 10 * eo(P(t, 1.8, 2.8));
+  if (t < 12.5) return 14 - 5 * eo(P(t, 5.3, 6.4));      // 夜里也降不下来，只降一点
+  return 9;
+}
+function fanAngle(t) { let a = 0; for (let x = 0; x < t; x += .02) a += fanSpeed(x) * .02; return a; }
+
+// ⑤ 卧室室温：开机快速降温，停机慢慢回升，反复
+const CYC0 = 15.45, ON_D = .4, OFF_D = .56, PER = ON_D + OFF_D;
+function bedTemp(t) {
+  if (t < CYC0) return .82;
+  const k = (t - CYC0) % PER, on = k < ON_D;
+  return on ? lerp(.82, .12, eo(k / ON_D)) : lerp(.12, .82, eio((k - ON_D) / OFF_D));
+}
+const bedOn = t => t >= CYC0 && ((t - CYC0) % PER) < ON_D;
+for (let s = CYC0; s < 19.3; s += PER) { cue(s, 'relay_on', .9); cue(s + ON_D, 'relay_off', .7); }
+
+// ⑦ 365 天点阵：挑出 13% 的“高负荷日”（盛夏、隆冬附近）
+const DAYS = (() => {
+  const r = rng(7), arr = [];
+  for (let d = 0; d < 365; d++) {
+    const summer = Math.exp(-Math.pow((d - 205) / 22, 2)), winter = Math.exp(-Math.pow(Math.min(d, 365 - d) / 14, 2)) * .75;
+    arr.push({ d, score: Math.max(summer, winter) + r() * .25 });
+  }
+  const sorted = [...arr].sort((a, b) => b.score - a.score);
+  const high = new Set(sorted.slice(0, 365 - 318).map(o => o.d));            // 318/365 = 87.1%
+  return arr.map(o => ({ d: o.d, col: Math.floor(o.d / 7), row: o.d % 7, high: high.has(o.d) }));
+})();
+
+// 电费截图（可选）：assets/bill.png 存在就用，没有就画占位卡
+const bill = new Image(); let billOK = false;
+const billReady = new Promise(res => { bill.onload = () => { billOK = true; res(); }; bill.onerror = () => res(); });
+bill.src = 'assets/bill.png';
+
+// ───────────────────────────── 场景 ─────────────────────────────
+function sceneHouse(t) {        // ①② + ③ 的推镜
+  if (t > 9.6) return;
+  const night = eio(P(t, 4.5, 5.4));
+  // 相机：③ 推进到室外机风扇
+  const z = eio(P(t, 8.5, 9.5));
+  const s0 = 1.08, s1 = 7.5;
+  const fanSx = 760 + (1350 - 915) * s0, fanSy = 540 + (730 - 573) * s0;
+  const s = s0 * Math.pow(s1 / s0, z);
+  setCam(s, 1350, 730, lerp(fanSx, 960, z), lerp(fanSy, 540, z));
+  const worldA = 1 - eio(P(t, 9.0, 9.5));
+
+  applyCam();
+  ctx.save(); ctx.globalAlpha = worldA;
+  // 天空：太阳 / 月亮、光束
+  sun(400, 290, 38, (1 - night) * eo(P(t, .3, 1.2)));
+  moon(400, 290, 36, night);
+  const beam = (1 - night) * eo(P(t, .5, 1.6));
+  if (beam > 0) {
+    ctx.save(); ctx.globalCompositeOperation = 'lighter';
+    for (const [x0, w, a] of [[-200, 60, .10], [-90, 90, .13], [20, 46, .09]]) {
+      const g = ctx.createLinearGradient(x0, 200, x0 + 640, 780);
+      g.addColorStop(0, rgba(RGB.amber, 0)); g.addColorStop(.6, rgba(RGB.amber, a * beam)); g.addColorStop(1, rgba(RGB.amber, a * .4 * beam));
+      ctx.fillStyle = g; ctx.beginPath();
+      ctx.moveTo(x0, 200); ctx.lineTo(x0 + w, 200); ctx.lineTo(x0 + w + 644, 780); ctx.lineTo(x0 + 644, 780); ctx.closePath(); ctx.fill();
+    }
+    ctx.restore();
+  }
+  // 房间颜色：先被晒热（琥珀），冷气到了变冰蓝，夜里关掉的房间变暗
+  const fills = {}, units = {};
+  for (const k of ROOM_KEYS) {
+    const heat = eo(P(t, HEAT_AT[k], HEAT_AT[k] + .5)), on = roomOn(k, t);
+    const cool = eo(P(t, COOL_AT[k], COOL_AT[k] + .45));
+    let col = mixc(RGB.amber, RGB.ice, cool), a = .16 * Math.max(heat, cool);
+    if (OFF_AT[k]) a *= 1 - .9 * eio(P(t, OFF_AT[k], OFF_AT[k] + .35));
+    if (k === 'master' && t > 6.3) { a *= 1 + .5 * eo(P(t, 6.6, 7.2)) * (.75 + .25 * Math.sin(t * 7)); }   // 主卧冷量过剩
+    fills[k] = [col, a]; units[k] = on;
+  }
+  drawHouse({ reveal: eo(P(t, 0, 1.3)), fills, units, pipeReveal: P(t, 1.5, 2.6), fan: fanAngle(t),
+              unitBlur: 10 * eo(P(t, 2, 3)), unitColor: z > 0 ? rgba(mixc([227, 235, 242], RGB.ice, z), 1) : C.line }, t);
+  ctx.restore();
+
+  // 供需双条（屏幕坐标）
+  screen();
+  const ha = eo(P(t, 1.8, 2.3)) * (1 - eio(P(t, 8.4, 8.9)));
+  if (ha > 0) {
+    ctx.save(); ctx.globalAlpha = ha;
+    const base = 764, HH = 420, bw = 60, xd = 1420, xs = 1520;
+    const grow = eo(P(t, 2.2, 3.4));
+    const dv = demand(t) * (t < 4.5 ? 1 : 1), sv = Math.max(t < 3.4 ? dv : supply(t), 0) ;
+    const sVal = t < 4.5 ? Math.min(sv, .92 * grow + 0) : sv, dVal = t < 4.5 ? Math.min(dv, .92 * grow) : dv;
+    // 槽
+    for (const x of [xd, xs]) { ctx.strokeStyle = 'rgba(160,178,194,.35)'; ctx.lineWidth = 2; ctx.strokeRect(x, base - HH, bw, HH); }
+    // 需求（白）
+    ctx.fillStyle = 'rgba(227,235,242,.88)'; ctx.fillRect(xd + 4, base - HH * dVal, bw - 8, HH * dVal);
+    // 供给（冰蓝）
+    ctx.save(); glow(C.ice, 18); ctx.fillStyle = C.ice; ctx.fillRect(xs + 4, base - HH * sVal, bw - 8, HH * sVal); ctx.restore();
+    // 过剩的那一截（琥珀闪）
+    const ex = eo(P(t, 6.5, 7.0));
+    if (ex > 0 && sVal > dVal) {
+      const pul = .55 + .45 * Math.sin((t - 6.5) * 8);
+      ctx.save(); glow(C.amber, 24); ctx.fillStyle = rgba(RGB.amber, ex * (.5 + .5 * pul));
+      ctx.fillRect(xs + 4, base - HH * sVal, bw - 8, HH * (sVal - dVal)); ctx.restore();
+      // 与需求对齐的虚线
+      ctx.save(); ctx.setLineDash([6, 6]); ctx.strokeStyle = rgba([227, 235, 242], .6 * ex); ctx.lineWidth = 2;
+      ctx.beginPath(); ctx.moveTo(xd + bw, base - HH * dVal); ctx.lineTo(xs + bw, base - HH * dVal); ctx.stroke(); ctx.restore();
+    }
+    // 下限线
+    const fl = eo(P(t, 5.6, 6.0));
+    if (fl > 0) {
+      ctx.save(); ctx.setLineDash([10, 7]); ctx.strokeStyle = C.amber; ctx.lineWidth = 3; glow(C.amber, 12);
+      ctx.beginPath(); ctx.moveTo(xs - 14, base - HH * FLOOR); ctx.lineTo(xs - 14 + (bw + 28) * fl, base - HH * FLOOR); ctx.stroke(); ctx.restore();
+      text('下限', xs + bw + 24, base - HH * FLOOR, { size: 36, color: C.amber, align: 'left', alpha: fl });
+    }
+    text('需求', xd + bw / 2, base + 42, { size: 36, color: '#c9d3dc' });
+    text('供给', xs + bw / 2, base + 42, { size: 36, color: C.ice });
+    ctx.restore();
+  }
+}
+
+// ③ 转速表：风扇放大成仪表盘；④ 缩到画中画右下角
+function gaugeV(t) {
+  let v;
+  if (t < 9.7) v = .82;
+  else if (t < 10.25) v = lerp(.82, FLOOR - .01, eio(P(t, 9.7, 10.25)));
+  else if (t < 10.5) v = lerp(FLOOR - .01, .54, eo(P(t, 10.25, 10.5)));
+  else if (t < 10.85) v = lerp(.54, FLOOR + .015, eio(P(t, 10.5, 10.85)));
+  else if (t < 11.15) v = FLOOR + .015;
+  else if (t < 11.4) v = lerp(FLOOR + .015, FLOOR - .015, eio(P(t, 11.15, 11.4)));
+  else if (t < 11.65) v = lerp(FLOOR - .015, .51, eo(P(t, 11.4, 11.65)));
+  else if (t < 12.0) v = lerp(.51, FLOOR + .02, eio(P(t, 11.65, 12.0)));
+  else v = FLOOR + .05;
+  if (t > 10.25) v += .008 * noise(t * 5) + .006 * Math.sin(t * 47);             // 低频抖动
+  if (t > 12.0) v += .03 * noise(t * 3.1);                                        // 堵车怠速
+  return v;
+}
+cue(10.25, 'thud', .8); cue(11.4, 'thud', .6);
+function sceneGauge(t) {
+  if (t < 9.0 || t > 15.1) return;
+  // 位置与大小：③ 全屏中央，④ 缩到画中画右下角
+  const m = eio(P(t, 11.75, 12.35));
+  const cx = lerp(960, 1490, m), cy = lerp(540, 776, m), R = lerp(270, 92, m);
+  const a = eo(P(t, 9.1, 9.5)) * (1 - eio(P(t, 14.6, 15.0)));
+  if (a <= 0) return;
+  screen(); ctx.save(); ctx.globalAlpha = a;
+  const A0 = Math.PI * .75, SW = Math.PI * 1.5, ang = v => A0 + SW * v;
+  // 底盘
+  ctx.fillStyle = 'rgba(9,13,18,.92)'; ctx.beginPath(); ctx.arc(cx, cy, R + 18 * R / 270, 0, Math.PI * 2); ctx.fill();
+  // 风扇叶（背景，接上一镜）
+  ctx.save(); ctx.globalAlpha *= .16; ctx.strokeStyle = C.ice; ctx.lineWidth = 2;
+  const fa = fanAngle(t);
+  for (let i = 0; i < 3; i++) { const b = fa + i * Math.PI * 2 / 3; ctx.beginPath(); ctx.moveTo(cx, cy); ctx.quadraticCurveTo(cx + Math.cos(b + .5) * R * .7, cy + Math.sin(b + .5) * R * .7, cx + Math.cos(b) * R * .82, cy + Math.sin(b) * R * .82); ctx.stroke(); }
+  ctx.restore();
+  // 刻度弧
+  ctx.lineCap = 'butt';
+  ctx.strokeStyle = 'rgba(227,235,242,.85)'; ctx.lineWidth = 3 * R / 270 + .5;
+  ctx.beginPath(); ctx.arc(cx, cy, R, A0, A0 + SW); ctx.stroke();
+  for (let i = 0; i <= 40; i++) {
+    const an = ang(i / 40), big = i % 10 === 0, r1 = R - (big ? 26 : 13) * R / 270;
+    ctx.lineWidth = (big ? 3 : 1.6) * R / 270 + .3; ctx.strokeStyle = big ? 'rgba(227,235,242,.9)' : 'rgba(160,178,194,.6)';
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(an) * R, cy + Math.sin(an) * R); ctx.lineTo(cx + Math.cos(an) * r1, cy + Math.sin(an) * r1); ctx.stroke();
+  }
+  // 下限以下的禁区（斜线填充）
+  const fz = eo(P(t, 9.4, 9.9));
+  if (fz > 0) {
+    ctx.save(); ctx.globalAlpha *= fz;
+    ctx.beginPath(); ctx.arc(cx, cy, R - 4, A0, ang(FLOOR)); ctx.arc(cx, cy, R - 60 * R / 270, ang(FLOOR), A0, true); ctx.closePath();
+    ctx.fillStyle = rgba(RGB.amber, .16); ctx.fill(); ctx.clip();
+    ctx.strokeStyle = rgba(RGB.amber, .55); ctx.lineWidth = 2;
+    for (let k = -R * 2; k < R * 2; k += 14 * R / 270 + 3) { ctx.beginPath(); ctx.moveTo(cx + k, cy - R); ctx.lineTo(cx + k - R, cy + R); ctx.stroke(); }
+    ctx.restore();
+    // 下限刻线
+    const an = ang(FLOOR);
+    ctx.save(); ctx.globalAlpha *= fz; ctx.strokeStyle = C.amber; ctx.lineWidth = 5 * R / 270 + .8; glow(C.amber, 16);
+    ctx.beginPath(); ctx.moveTo(cx + Math.cos(an) * (R + 14 * R / 270), cy + Math.sin(an) * (R + 14 * R / 270)); ctx.lineTo(cx + Math.cos(an) * (R - 70 * R / 270), cy + Math.sin(an) * (R - 70 * R / 270)); ctx.stroke(); ctx.restore();
+    if (m < 1) text('下限', cx + Math.cos(an) * (R + 62), cy + Math.sin(an) * (R + 62), { size: 40, color: C.amber, alpha: fz * (1 - m) });
+  }
+  // 需求目标（冰蓝三角）：表针想去、去不了的位置
+  const dm = eo(P(t, 9.6, 10.0)) * (1 - m);
+  if (dm > 0) {
+    const an = ang(.14), rx = cx + Math.cos(an) * (R + 22), ry = cy + Math.sin(an) * (R + 22);
+    ctx.save(); ctx.globalAlpha *= dm; ctx.translate(rx, ry); ctx.rotate(an + Math.PI);
+    ctx.fillStyle = C.ice; glow(C.ice, 16); ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(-20, -12); ctx.lineTo(-20, 12); ctx.closePath(); ctx.fill(); ctx.restore();
+    text('需求', cx + Math.cos(an) * (R + 70), cy + Math.sin(an) * (R + 70), { size: 40, color: C.ice, alpha: dm });
+  }
+  // 表针
+  const v = gaugeV(t), an = ang(v);
+  ctx.save(); ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 5 * R / 270 + 1; ctx.lineCap = 'round'; glow(C.ice, 18);
+  ctx.beginPath(); ctx.moveTo(cx - Math.cos(an) * R * .12, cy - Math.sin(an) * R * .12); ctx.lineTo(cx + Math.cos(an) * (R - 34 * R / 270), cy + Math.sin(an) * (R - 34 * R / 270)); ctx.stroke();
+  ctx.fillStyle = '#0b1016'; ctx.beginPath(); ctx.arc(cx, cy, 14 * R / 270 + 3, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+  ctx.restore();
+  // 撞到下限时一圈琥珀光
+  for (const hit of [10.25, 11.4]) {
+    const k = P(t, hit, hit + .45);
+    if (k > 0 && k < 1 && m < 1) {
+      const fa2 = ang(FLOOR);
+      ctx.save(); ctx.strokeStyle = rgba(RGB.amber, (1 - k) * .9); ctx.lineWidth = 4; glow(C.amber, 20);
+      ctx.beginPath(); ctx.arc(cx + Math.cos(fa2) * (R - 30), cy + Math.sin(fa2) * (R - 30), 10 + 50 * eo(k), 0, Math.PI * 2); ctx.stroke(); ctx.restore();
+    }
+  }
+  // 回油 / 低频抖动 图标
+  const i1 = back(P(t, 10.35, 10.75)), i2 = back(P(t, 10.6, 11.0));
+  if (m < 1) {
+    oilDrop(cx - 120, cy + 10, 1.25 * i1, clamp(i1) * (1 - m));
+    shakeIcon(cx - 108, cy - 92, 1.3 * i2, clamp(i2) * (1 - m), t);
+  }
+  ctx.restore();
+}
+
+// ④ 画中画：挖空让后期合成的素材透出来
+function scenePip(t) {
+  const { x, y, w, h, t0, t1 } = window.PIP;
+  if (t < t0 - .1 || t > t1) return;
+  const op = eo5(P(t, t0 + .05, t0 + .55)), cl = eio(P(t, t1 - .45, t1));
+  const ww = w * op * (1 - cl * .0), hh = h * (1 - cl);
+  const cx = x + w / 2, cy = y + h / 2;
+  screen();
+  if (ww > 1 && hh > 1) {
+    ctx.save(); ctx.globalCompositeOperation = 'destination-out'; ctx.fillStyle = '#000';
+    ctx.fillRect(cx - ww / 2, cy - hh / 2, ww, hh); ctx.restore();
+  }
+  // 虚线框
+  const bd = eo(P(t, t0, t0 + .6)) * (1 - cl);
+  if (bd > 0) {
+    ctx.save(); ctx.setLineDash([18, 12]); ctx.lineDashOffset = -t * 30; ctx.strokeStyle = rgba([255, 255, 255], .9 * bd); ctx.lineWidth = 3;
+    strokePoly(rectPts(x - 10, y - 10 + (h / 2) * cl, w + 20, h * (1 - cl) + 20), bd, 'rgba(255,255,255,.9)', 3);
+    ctx.restore();
+  }
+}
+
+// ⑤ 卧室特写 + 室温锯齿曲线
+function sceneBedroom(t) {
+  if (t < 14.7 || t > 20.4) return;
+  // 相机：主卧特写 → ⑥ 拉远成全景（房子靠左）
+  const out = eio(P(t, 19.3, 20.3));
+  const sIn = lerp(2.5, 2.3, eo(P(t, 14.7, 15.6)));
+  const s = sIn * Math.pow(BILL_CAM[0] / sIn, out);
+  const ccx = lerp(560, 915, out), ccy = lerp(480, 573, out), tx = lerp(560, BILL_CAM[3], out), ty = lerp(520, BILL_CAM[4], out);
+  setCam(s, ccx, ccy, tx, ty);
+  const a = eo(P(t, 14.75, 15.3));
+  const temp = bedTemp(t), on = bedOn(t) ? 1 : 0;
+  const onSmooth = t < CYC0 ? 0 : clamp(on);
+  applyCam(); ctx.save(); ctx.globalAlpha = a;
+  const ce = eio(P(t, 19.3, 20.0));
+  ctx.beginPath(); ctx.rect(lerp(404, -3000, ce), lerp(352, -3000, ce), lerp(312, 9000, ce), lerp(260, 9000, ce)); ctx.clip();
+  const fills = { master: [mixc(RGB.ice, RGB.amber, temp), .2] };
+  drawHouse({ fills, units: { master: onSmooth }, fan: fanAngle(t), grid: .6 }, t);
+  // 床与人
+  ctx.save(); ctx.strokeStyle = C.line; ctx.lineWidth = 2.2; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  ctx.beginPath(); ctx.moveTo(470, 580); ctx.lineTo(470, 515); ctx.moveTo(470, 548); ctx.lineTo(655, 548); ctx.lineTo(655, 580); ctx.moveTo(470, 560); ctx.lineTo(655, 560); ctx.stroke();
+  ctx.beginPath(); ctx.ellipse(494, 540, 16, 6, 0, 0, Math.PI * 2); ctx.stroke();
+  // 翻身：每个周期在回温最高点动一下
+  const k = t < CYC0 ? 0 : ((t - CYC0) % PER) / PER, toss = Math.sin(Math.min(k * 3, 1) * Math.PI) * (t > CYC0 + .3 ? 1 : 0);
+  const hump = 525 - 6 * toss, hx = 565 + 18 * Math.sin((t - CYC0) * Math.PI / PER);
+  ctx.beginPath(); ctx.arc(500 + 4 * toss, 530, 9, 0, Math.PI * 2); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(512, 547); ctx.bezierCurveTo(530, 532, hx - 30, hump, hx, hump); ctx.bezierCurveTo(hx + 40, hump, 630, 540, 648, 547); ctx.stroke();
+  ctx.restore();
+  // 重启时的噪音波纹
+  for (let s0 = CYC0; s0 < 19.3; s0 += PER) {
+    const kk = P(t, s0, s0 + .5);
+    if (kk > 0 && kk < 1) {
+      const [ux, uy] = unitPos('master');
+      ctx.save(); ctx.lineWidth = 2; ctx.lineCap = 'round';
+      for (let j = 0; j < 3; j++) {
+        const r = 14 + j * 10 + 14 * eo(kk);
+        ctx.strokeStyle = `rgba(227,235,242,${(1 - kk) * (.9 - j * .22)})`;
+        ctx.beginPath(); ctx.arc(ux + 40, uy, r, -.7, .7); ctx.stroke();
+      }
+      ctx.restore();
+    }
+  }
+  ctx.restore();
+
+  // 曲线图（屏幕坐标）
+  screen();
+  const ga = eo(P(t, 15.1, 15.5)) * (1 - eio(P(t, 19.2, 19.6)));
+  if (ga > 0) {
+    ctx.save(); ctx.globalAlpha = ga;
+    const gx0 = 1000, gx1 = 1660, gyT = 330, gyB = 720;
+    strokePoly([[gx0, gyT - 20], [gx0, gyB], [gx1, gyB]], eo(P(t, 15.1, 15.6)), 'rgba(160,178,194,.7)', 2);
+    // 舒适温度带
+    const yHi = lerp(gyB - 40, gyT + 20, .58), yLo = lerp(gyB - 40, gyT + 20, .36);
+    ctx.fillStyle = 'rgba(227,235,242,.06)'; ctx.fillRect(gx0, yHi, gx1 - gx0, yLo - yHi);
+    ctx.save(); ctx.setLineDash([8, 8]); ctx.strokeStyle = 'rgba(227,235,242,.35)'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.moveTo(gx0, (yHi + yLo) / 2); ctx.lineTo(gx1, (yHi + yLo) / 2); ctx.stroke(); ctx.restore();
+    // 温度计图标 + 刻度提示
+    const tx0 = gx0 - 40;
+    ctx.save(); ctx.strokeStyle = C.line; ctx.lineWidth = 2.5;
+    ctx.beginPath(); ctx.arc(tx0, gyT + 30, 10, Math.PI * .3, Math.PI * 2.7); ctx.moveTo(tx0 - 5, gyT + 22); ctx.lineTo(tx0 - 5, gyT - 18); ctx.arc(tx0, gyT - 18, 5, Math.PI, 0); ctx.lineTo(tx0 + 5, gyT + 22); ctx.stroke(); ctx.restore();
+    // 曲线
+    const tA = CYC0, tB = 19.2, tt = Math.min(t, tB);
+    if (tt > tA) {
+      const X = x => lerp(gx0 + 10, gx1 - 10, (x - tA) / (tB - tA)), Y = v => lerp(gyB - 40, gyT + 20, v);
+      ctx.save(); ctx.lineWidth = 4; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      let prevOn = null; ctx.beginPath();
+      for (let x = tA; x <= tt + 1e-6; x += 1 / 120) {
+        const o = bedOn(x);
+        if (o !== prevOn) {
+          if (prevOn !== null) { ctx.stroke(); }
+          ctx.strokeStyle = o ? C.ice : C.amber; glow(o ? C.ice : C.amber, 14);
+          ctx.beginPath(); ctx.moveTo(X(x), Y(bedTemp(x)));
+          prevOn = o;
+        } else ctx.lineTo(X(x), Y(bedTemp(x)));
+      }
+      ctx.stroke();
+      const lx = X(tt), ly = Y(bedTemp(tt));
+      ctx.fillStyle = '#fff'; glow('#fff', 20); ctx.beginPath(); ctx.arc(lx, ly, 7, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }
+    // 压缩机指示：开 = 冰蓝实心，停 = 空心
+    const lit = t >= CYC0 && bedOn(t);
+    ctx.save(); ctx.translate(gx1 - 30, gyT - 30);
+    ctx.beginPath(); ctx.arc(0, 0, 14, 0, Math.PI * 2);
+    if (lit) { ctx.fillStyle = C.ice; glow(C.ice, 20); ctx.fill(); } else { ctx.strokeStyle = 'rgba(160,178,194,.8)'; ctx.lineWidth = 3; ctx.stroke(); }
+    ctx.restore();
+    ctx.restore();
+  }
+}
+
+const BILL_CAM = [.62, 915, 573, 470, 520];   // ⑥ 全景：房子缩小靠左
+// ⑥ 一拖五 + 800+ kWh + 电费截图
+function sceneBill(t) {
+  if (t < 19.3 || t > 24.4) return;
+  setCam(...BILL_CAM);
+  const a = 1 - eio(P(t, 23.7, 24.2));
+  const nodes = eo(P(t, 19.9, 20.4));
+  if (t >= 20.3) {       // 衔接：20.3 之前由 sceneBedroom 负责拉远
+    applyCam(); ctx.save(); ctx.globalAlpha = a;
+    drawHouse({ fills: { master: [RGB.ice, .2] }, units: { master: 1 }, fan: fanAngle(t), nodes: 1, grid: .6 }, t);
+    ctx.restore();
+  } else if (t > 19.8) {
+    applyCam(); ctx.save(); ctx.globalAlpha = nodes;
+    for (const k of ROOM_KEYS) {
+      const [ux, uy] = unitPos(k); ctx.beginPath(); ctx.arc(ux, uy + 36, 11, 0, Math.PI * 2);
+      if (k === 'master') { ctx.fillStyle = C.ice; glow(C.ice, 20); ctx.fill(); noGlow(); } else { ctx.strokeStyle = 'rgba(160,178,194,.8)'; ctx.lineWidth = 3; ctx.stroke(); }
+    }
+    ctx.restore();
+  }
+  screen();
+  // 「1 拖 5」标注在室外机上方
+  const [lx, ly] = w2s(1350, 640);
+  const la = eo(P(t, 20.0, 20.4)) * a;
+  text('1', lx - 46, ly - 40, { size: 50, mono: true, color: C.line, alpha: la });
+  text('拖', lx, ly - 38, { size: 34, color: '#c9d3dc', alpha: la });
+  text('5', lx + 46, ly - 40, { size: 50, mono: true, color: C.line, alpha: la });
+  // 计数器
+  const ca = eo(P(t, 20.4, 20.8)) * a;
+  if (ca > 0) {
+    const cnt = eo(P(t, 20.6, 22.5)), val = Math.round(800 * cnt), done = eo(P(t, 22.5, 22.8));
+    const col = rgba(mixc([240, 245, 250], RGB.amber, done), 1);
+    const cx = 1190, cy = 530;
+    text('空调月耗电', cx, cy - 135, { size: 36, color: '#9fb0be', alpha: ca });
+    ctx.save(); ctx.globalAlpha = ca;
+    ctx.font = '190px STM'; const wNum = ctx.measureText(String(val).padStart(3, ' ')).width; ctx.restore();
+    text(String(val), cx + 40, cy, { size: 190, mono: true, color: col, align: 'right', alpha: ca, blur: 8 + 18 * done, glowC: done > 0 ? C.amber : 'rgba(255,255,255,.4)' });
+    const plus = back(P(t, 22.5, 22.85));
+    if (plus > 0) text('+', cx + 48, cy - 34, { size: 110 * plus, mono: true, color: C.amber, align: 'left', alpha: ca * clamp(plus), blur: 20 });
+    text('kWh', cx + 52, cy + 70, { size: 50, mono: true, color: '#c9d3dc', align: 'left', alpha: ca });
+    // 进度横条
+    ctx.save(); ctx.globalAlpha = ca;
+    ctx.fillStyle = 'rgba(160,178,194,.25)'; ctx.fillRect(cx - 240, cy + 130, 480, 6);
+    ctx.fillStyle = col; glow(done > 0 ? C.amber : C.ice, 14); ctx.fillRect(cx - 240, cy + 130, 480 * cnt, 6);
+    ctx.restore();
+  }
+  // 电费截图卡片（从右侧飞入，倾斜）
+  const fly = eo5(P(t, 22.6, 23.25));
+  if (fly > 0) {
+    const cw = 300, ch = 600, cx = lerp(2150, 1575, fly), cy = lerp(560, 520, fly), rot = lerp(-.32, -.07, fly);
+    ctx.save(); ctx.globalAlpha = a; ctx.translate(cx, cy); ctx.rotate(rot);
+    ctx.shadowColor = 'rgba(0,0,0,.55)'; ctx.shadowBlur = 40; ctx.shadowOffsetY = 18;
+    ctx.fillStyle = '#f4f6f8'; roundRect(-cw / 2 - 10, -ch / 2 - 10, cw + 20, ch + 20, 18); ctx.fill();
+    noGlow(); ctx.shadowOffsetY = 0;
+    ctx.save(); roundRect(-cw / 2, -ch / 2, cw, ch, 10); ctx.clip();
+    if (billOK) {
+      const r = Math.max(cw / bill.width, ch / bill.height), iw = bill.width * r, ih = bill.height * r;
+      ctx.drawImage(bill, -iw / 2, -ih / 2, iw, ih);
+    } else {
+      ctx.fillStyle = '#2a323b'; ctx.fillRect(-cw / 2, -ch / 2, cw, ch);
+      ctx.strokeStyle = 'rgba(255,255,255,.12)'; ctx.lineWidth = 2;
+      for (let k = -ch; k < ch; k += 26) { ctx.beginPath(); ctx.moveTo(-cw / 2, k); ctx.lineTo(cw / 2, k + cw); ctx.stroke(); }
+      ctx.font = '700 30px NSC'; ctx.fillStyle = '#e3ebf2'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText('网友电费截图', 0, -20); ctx.font = '500 24px NSC'; ctx.fillStyle = '#9fb0be'; ctx.fillText('assets/bill.png', 0, 22);
+    }
+    ctx.restore(); ctx.restore();
+  }
+}
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.moveTo(x + r, y); ctx.arcTo(x + w, y, x + w, y + h, r); ctx.arcTo(x + w, y + h, x, y + h, r); ctx.arcTo(x, y + h, x, y, r); ctx.arcTo(x, y, x + w, y, r); ctx.closePath(); }
+
+// ⑦ 365 天点阵 + 87%
+function sceneYear(t) {
+  if (t < 23.9 || t > 29.4) return;
+  screen();
+  const a = 1 - eio(P(t, 28.7, 29.2));
+  const sz = 22, gap = 6, cols = 53, x0 = (W - (cols * (sz + gap) - gap)) / 2, y0 = 560;
+  ctx.save(); ctx.globalAlpha = a;
+  let lowLit = 0;
+  for (const d of DAYS) {
+    const x = x0 + d.col * (sz + gap), y = y0 + d.row * (sz + gap);
+    const appear = eo(P(t, 24.0 + d.col * .012 + d.row * .02, 24.45 + d.col * .012 + d.row * .02));
+    if (appear <= 0) continue;
+    const fillT = 24.9 + d.col * (2.4 / cols);
+    const f = eo(P(t, fillT, fillT + .25));
+    const sc = .6 + .4 * appear;
+    const cx = x + sz / 2, cy = y + sz / 2, ss = sz * sc;
+    ctx.globalAlpha = a * appear;
+    ctx.strokeStyle = 'rgba(160,178,194,.45)'; ctx.lineWidth = 1.5;
+    ctx.strokeRect(cx - ss / 2, cy - ss / 2, ss, ss);
+    if (f > 0) {
+      const col = d.high ? 'rgba(227,235,242,' + (.85 * f) + ')' : rgba(RGB.amber, .92 * f);
+      ctx.fillStyle = col; ctx.fillRect(cx - ss / 2 + 2, cy - ss / 2 + 2, ss - 4, ss - 4);
+      if (!d.high && f >= 1) lowLit++;
+      else if (!d.high) lowLit += f;
+    }
+  }
+  ctx.globalAlpha = a;
+  // 大数字
+  const pct = Math.round(lowLit / 365 * 100);
+  const na = eo(P(t, 24.6, 25.0));
+  const done = eo(P(t, 27.3, 27.7));
+  text(String(pct), 990, 370, { size: 230, mono: true, color: C.amber, align: 'right', alpha: na, blur: 14 + 22 * done + 6 * Math.sin(t * 4) * done });
+  text('%', 1000, 400, { size: 130, mono: true, color: C.amber, align: 'left', alpha: na, blur: 14 + 22 * done });
+  // 图例
+  const lg = eo(P(t, 25.2, 25.7));
+  ctx.globalAlpha = a * lg;
+  const ly = y0 + 7 * (sz + gap) + 40;
+  ctx.fillStyle = C.amber; ctx.fillRect(760, ly - 11, 22, 22); text('低负荷', 794, ly, { size: 34, color: '#c9d3dc', align: 'left' });
+  ctx.fillStyle = 'rgba(227,235,242,.85)'; ctx.fillRect(1000, ly - 11, 22, 22); text('高负荷', 1034, ly, { size: 34, color: '#c9d3dc', align: 'left' });
+  text('全年', x0 - 14, y0 + 3.5 * (sz + gap) - gap / 2, { size: 32, color: '#9fb0be', align: 'right' });
+  ctx.restore();
+}
+
+const FS = .58, FL = 480, FR = 1432, FY = 540, FGROUND = 540 + (780 - 573) * .58;   // ⑧ 两栋房子的相机
+// ⑧ 分屏：三伏 / 寒冬，唯一的冷媒系统故障
+function sceneFault(t) {
+  if (t < 28.9 || t > 35.3) return;
+  const a = eo(P(t, 29.0, 29.6)) * (1 - eio(P(t, 34.7, 35.2)));
+  if (a <= 0) return;
+  const brk = eo(P(t, 30.3, 30.5));
+  const after = eo(P(t, 30.7, 32.2));
+  const fanT = t < 30.3 ? fanAngle(t) : fanAngle(30.3) + (1 - Math.exp(-(t - 30.3) * 2)) * 9 / 2;
+  // 分割线
+  screen();
+  strokePoly([[960, 220], [960, 500]], eo(P(t, 29.0, 29.5)) * a, 'rgba(160,178,194,.5)', 2);
+  for (const side of [0, 1]) {
+    const hot = side === 0;
+    setCam(FS, 915, 573, hot ? FL : FR, FY);
+    applyCam(); ctx.save(); ctx.globalAlpha = a;
+    // 故障前：夏天制冷（冰蓝），冬天制热（暖色）
+    const normal = hot ? RGB.ice : RGB.amber, broke = hot ? RGB.heat : RGB.frost;
+    const fills = {}, units = {};
+    for (const [i, k] of ROOM_KEYS.entries()) {
+      const kk = eo(P(t, 30.7 + i * .15, 31.6 + i * .15));
+      fills[k] = [mixc(normal, broke, kk), lerp(.17, hot ? .3 : .26, kk)];
+      units[k] = 1 - brk;
+    }
+    drawHouse({ fills, units, fan: fanT, broken: brk, flowCol: hot ? RGB.ice : RGB.amber, doorOpen: eo(P(t, 32.4, 32.8)) * (1 - eo(P(t, 34.0, 34.4))),
+                unitColor: brk > 0 ? rgba(mixc([227, 235, 242], RGB.red, brk), 1) : C.line, unitBlur: 14 * brk, grid: .5 }, t);
+    warnTri(1350, 615, back(P(t, 30.45, 30.85)) * 1.4, clamp(back(P(t, 30.45, 30.85))) * (.7 + .3 * Math.sin(t * 9)));
+    // 环境：热浪 / 结霜
+    if (hot) {
+      ctx.save(); ctx.lineWidth = 4; ctx.lineCap = 'round';
+      for (let i = 0; i < 6; i++) {
+        const x = 480 + i * 140, ph = (t * .6 + i * .17) % 1;
+        ctx.strokeStyle = rgba(RGB.heat, after * Math.sin(ph * Math.PI) * .8); glow(rgba(RGB.heat, 1), 12);
+        ctx.beginPath();
+        for (let j = 0; j <= 20; j++) { const yy = 340 - ph * 120 - j * 6, xx = x + Math.sin(j * .6 + t * 6 + i) * 10; j ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); }
+        ctx.stroke();
+      }
+      ctx.restore();
+    } else {
+      const r = rng(11);
+      for (let i = 0; i < 26; i++) {
+        const px = 400 + r() * 860, py = 360 + r() * 420, ap = eo(P(t, 30.8 + r() * 1.4, 31.4 + r() * 1.4));
+        snowflake(px, py, 12 + r() * 10, ap * .9, C.frost, 2.5);
+      }
+      // 屋檐冰棱
+      ctx.save(); ctx.fillStyle = rgba(RGB.frost, .85 * after); glow(C.ice, 10);
+      for (let x = 420; x < 1230; x += 34) { const L = (14 + (x * 7 % 22)) * after; ctx.beginPath(); ctx.moveTo(x - 6, 382); ctx.lineTo(x + 6, 382); ctx.lineTo(x, 382 + L); ctx.closePath(); ctx.fill(); }
+      ctx.restore();
+    }
+    ctx.restore();
+    // 顶部图标 + 标签
+    screen();
+    const ix = hot ? FL : FR, ia = eo(P(t, 29.3, 29.8)) * a;
+    if (hot) sun(ix - 60, 290, 32, ia); else snowflake(ix - 60, 290, 38, ia);
+    text(hot ? '三伏' : '寒冬', ix + 10, 290, { size: 48, color: hot ? C.amber : C.frost, align: 'left', alpha: ia });
+  }
+  // 酒店定位钉 + 一家人出门
+  screen();
+  const pinS = back(P(t, 32.2, 32.6));
+  hotelPin(960, FGROUND, pinS, clamp(pinS) * a);
+  for (const side of [0, 1]) {
+    const doorX = (side === 0 ? FL : FR) + (1226 - 915) * FS;
+    const groundY = FGROUND;
+    [[0, 70], [.18, 50], [.34, 64]].forEach(([d, h], i) => {
+      const k = P(t, 32.6 + d, 34.2 + d), x = lerp(doorX, 960 + (side ? 30 : -30) + (i - 1) * 6, eio(k));
+      const fade = eo(P(k, 0, .15)) * (1 - eo(P(k, .85, 1)));
+      person(x, groundY, h, fade * a, (t - 32.6) * 9 + i);
+    });
+  }
+}
+
+// ⑨ 收尾：花一辆新能源的钱 → 空调才是主
+function sceneEnd(t) {
+  if (t < 34.9) return;
+  const s1 = eio(P(t, 37.0, 37.8));                // 进入第二段
+  // 室外机：先在左边与车等价，再移到正中变大
+  const ux = lerp(600, 960, s1), uy = lerp(520, 560, s1), us = lerp(2.4, 2.9, s1) * (1 + .03 * P(t, 37.8, 40));
+  setCam(us, 1350, 730, ux, uy); applyCam();
+  ctx.save();
+  // 第二段：房子轮廓画在室外机周围（空调占据了整个家）
+  const hs = eo(P(t, 37.5, 38.4));
+  if (hs > 0) {
+    screen();
+    const hx = 960, hy = 560;
+    const house = [[hx - 420, hy + 250], [hx - 420, hy - 120], [hx, hy - 330], [hx + 420, hy - 120], [hx + 420, hy + 250], [hx - 420, hy + 250]];
+    strokePoly(house, hs, C.line, 4, 8);
+    // 一家人挤在角落
+    const pa = eo(P(t, 38.2, 38.7));
+    person(hx - 380, hy + 250, 52, pa, 0); person(hx - 345, hy + 250, 40, pa, 0); person(hx - 312, hy + 250, 48, pa, 0);
+    applyCam();
+  }
+  outdoorUnit({ reveal: eo(P(t, 35.0, 35.8)), angle: fanAngle(Math.min(t, 15)) + (t - 35) * 6, color: C.line, blur: 8 + 10 * s1 });
+  ctx.restore();
+  screen();
+  const ca = 1 - eio(P(t, 37.0, 37.5));
+  // ≈
+  const eq = eo(P(t, 35.6, 36.0)) * ca;
+  if (eq > 0) { ctx.save(); ctx.globalAlpha = eq; ctx.strokeStyle = C.amber; ctx.lineWidth = 6; ctx.lineCap = 'round'; glow(C.amber, 18);
+    for (const dy of [-12, 12]) { ctx.beginPath(); for (let i = 0; i <= 30; i++) { const xx = 920 + i * 2.7, yy = 520 + dy + Math.sin(i / 30 * Math.PI * 2) * 7; i ? ctx.lineTo(xx, yy) : ctx.moveTo(xx, yy); } ctx.stroke(); }
+    ctx.restore(); }
+  // 车（往右滑出）
+  const carX = 1320 + 500 * eio(P(t, 37.0, 37.6));
+  carOutline(carX, 540, 1.05, eo(P(t, 35.9, 36.7)), ca);
+  // 价签摆动
+  const tagA = eo(P(t, 36.3, 36.6)) * ca;
+  const sw = k => .35 * Math.exp(-k * 2.4) * Math.sin(k * 9);
+  priceTag(600 + 110, 520 - 130, .9, tagA, sw(Math.max(t - 36.3, 0)));
+  priceTag(carX + 40, 540 - 82, .9, tagA, sw(Math.max(t - 36.45, 0)));
+  // 皇冠
+  const cr = back(P(t, 38.6, 39.1));
+  crown(960, 560 - 2.9 * 50 * (1 + .03 * P(t, 37.8, 40)) - 70, 1.0 * cr, clamp(cr));
+}
+
+// ───────────────────────────── 渲染 ─────────────────────────────
+function renderAt(t) {
+  CUES.length = CUES.length;   // 时间点在加载时已登记
+  screen(); ctx.clearRect(0, 0, W, H);
+  const night = eio(P(t, 4.5, 5.4));
+  background(t, night);
+  sceneHouse(t);
+  sceneGauge(t);
+  sceneBedroom(t);
+  sceneBill(t);
+  sceneYear(t);
+  sceneFault(t);
+  sceneEnd(t);
+  vignette();
+  scenePip(t);       // 最后挖洞，暗角也一起挖掉
+  sceneGaugeTop(t);  // ④ 小表盘压在素材上
+}
+// ④ 期间表盘要盖在画中画素材上面：挖洞之后再画一次
+function sceneGaugeTop(t) { if (t > window.PIP.t0 && t < window.PIP.t1 + .1) sceneGauge(t); }
+
+// 音效时间点（风扇启动、撞下限、启停继电器、断管）
+cue(1.8, 'hum_up', .6); cue(30.3, 'break', 1);
+window.CUES = CUES;
+window.renderAt = renderAt;
+const fonts = ['500 30px NSC', '700 30px NSC', '30px STM'].map(f => document.fonts.load(f, '需求供给下限空调月耗电网友电费截图低负荷高负荷全年三伏寒冬拖0123456789+%kWh¥'));
+window.ready = Promise.all([...fonts, billReady]).then(() => document.fonts.ready).then(() => { renderAt(0); return true; });
+</script>
+</body>
+</html>

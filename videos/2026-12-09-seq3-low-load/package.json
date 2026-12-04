@@ -1,0 +1,14 @@
+{
+  "name": "seq3-low-load",
+  "version": "1.0.0",
+  "description": "牛顿顿顿 · 12.9 B站视频 序列3：大宅中央空调的低负荷与单系统之痛（40 秒 MG 动画）",
+  "scripts": {
+    "stills": "node render.js stills 3 7.5 10.5 13.5 17.5 22.5 28 33 39",
+    "build": "node render.js video"
+  },
+  "private": true,
+  "dependencies": {
+    "@fontsource/noto-sans-sc": "^5.3.1",
+    "@fontsource/share-tech-mono": "^5.3.0"
+  }
+}
