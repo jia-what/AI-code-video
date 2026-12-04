@@ -8,6 +8,9 @@
 - 分段：[`segments/`](segments/)，按 9 个节拍切开，方便剪辑单独调整
 - 可选音效轨：[`sfx.wav`](sfx.wav)，48kHz 立体声，只有低频嗡声、继电器轻响、闷响，整体很轻（-34 LUFS），混不混由剪辑决定
 - 带音效预览：[`preview-with-sfx.mp4`](preview-with-sfx.mp4)，只用来听音画对位
+- 方案与拍板记录：[`plan.md`](plan.md)
+- 原始脚本截图（飞书，脚本 V2）：[`brief/`](brief/)
+- 风格参考视频与拆解：[`reference/`](reference/)
 
 ## 风格
 
