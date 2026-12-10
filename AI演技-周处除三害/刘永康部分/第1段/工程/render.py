@@ -28,15 +28,17 @@ SANSB = "/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc"
 MONO = "/usr/share/fonts/truetype/dejavu/DejaVuSansMono-Bold.ttf"
 
 # ------------------------------------------------------------------ 口播卡点（秒）
-T_QING, T_WEI, T_BU, T_JING, T_QI = 2.14, 3.36, 4.26, 5.32, 6.26
-T_XIJIE, T_CENGCI = 8.12, 8.90
-T_XUEHUI, T_JIEXIA, T_SANZHAO = 9.44, 10.06, 10.80
-T_BUGUAN = 11.42
-T_XI, T_NU, T_AI, T_JU = 12.00, 12.26, 12.92, 13.62
-T_NAYI, T_NIDE = 14.42, 15.58
-T_CHEDI, T_GAOBIE, T_JIANGYING, T_SULIAO = 16.66, 17.08, 17.40, 17.86
-T_ZHUANYE = 18.52
-T_DIAN, T_ZAN, T_SHOU, T_CANG, T_KAIJIANG = 21.52, 21.68, 21.88, 21.98, 22.40
+# 第2版：按音频能量逐个核对过（Whisper 在停顿前后的字常常提前 0.1–0.5 秒）
+T_QING, T_WEI, T_BU, T_JING, T_QI = 2.51, 3.44, 4.44, 5.43, 6.37
+T_XIJIE, T_CENGCI = 8.11, 8.92
+T_XUEHUI, T_JIEXIA, T_SANZHAO = 9.76, 10.06, 10.82
+T_BUGUAN = 11.69
+T_XI, T_NU, T_AI, T_JU = 12.20, 12.78, 13.42, 13.92        # 开口前 1 帧硬切（开口 12.22 / 12.80 / 13.44 / 13.94）
+T_NAYI, T_NIDE = 14.44, 15.66
+T_CHEDI, T_GAOBIE, T_JIANGYING, T_SULIAO = 16.65, 17.07, 17.40, 17.87
+T_ZHUANYE = 18.67
+T_DIAN, T_ZAN, T_SHOU, T_CANG, T_KAIJIANG = 21.64, 21.71, 21.88, 21.98, 22.40
+CD_IN = 12.14                                  # 原片入点：12.13 秒原片切到特写，之前是全景
 
 
 # ------------------------------------------------------------------ 缓动
@@ -570,7 +572,7 @@ def beat_open(cv, t):
     """0–2.4：原片冷开场 → 收成面板 → 字符扫描 + 编辑器打字 → 退场。"""
     if t >= 2.45:
         return
-    fr = R("cd").get(12.0 + t)
+    fr = R("cd").get(CD_IN + t)
     k = eio(prog(t, 1.18, 1.58))
     px, py, pw, ph = QI_PANEL[0], 110, 1060, 720
     x, y = lerp(0, px, k), lerp(0, py, k)
@@ -627,7 +629,7 @@ def beat_accordion(cv, t):
     xs = ACC_X0 + np.concatenate([[0], np.cumsum(widths + ACC_GAP)[:-1]])
     tr = eio(prog(t, 6.95, 7.40))                 # 过渡到“细节/层次”：期待面板接管，其余退场
     for i in range(5):
-        ent = eo(prog(t, 2.0 + i * 0.05, 2.40 + i * 0.05))
+        ent = eo(prog(t, 2.10 + i * 0.05, 2.50 + i * 0.05))
         if ent <= 0:
             continue
         w = widths[i]; x = xs[i]; y = ACC_Y + 70 * (1 - ent)
@@ -669,9 +671,9 @@ def qi_to_screen(u, v, t, ox=0.0):
 
 def beat_detail(cv, t):
     """7.4–9.6：期待大面板推镜，“细节”角框，“层次”三级台阶。"""
-    if t < 7.40 or t > 9.62:
+    if t < 7.40 or t > 9.64:
         return
-    ex = eio(prog(t, 9.26, 9.58)); op = 1 - ex
+    ex = eio(prog(t, 9.30, 9.62)); op = 1 - ex
     dx = QI_DX * (1 - eio(prog(t, T_CENGCI - 0.28, T_CENGCI + 0.16)))
     sox = -160 * ex                                 # 台阶部分的退场偏移
     ox = sox + dx
@@ -756,7 +758,7 @@ def beat_cards(cv, t):
     """9.4–11.7：三张招式卡依次发出，卡内素材在播。"""
     if t < T_XUEHUI - 0.02 or t >= T_XI:
         return
-    ex = eio(prog(t, 11.28, 11.66))
+    ex = eio(prog(t, 11.84, T_XI - 0.01))
     for k in range(3):
         p = eo(prog(t, CARD_T[k] - 0.04, CARD_T[k] + 0.40))
         if p <= 0:
@@ -784,12 +786,6 @@ def beat_cards(cv, t):
         if k == 2:
             ring4 = rr_ring(CARD_W, CARD_H, 26, 4)
             place(cv, L(ring4[..., None] * AMBER * lit, ring4 * lit), X, Y, s, op)
-    # “不管是”：四个字先在画面中央出现，占位
-    pi = eo(prog(t, T_BUGUAN + 0.02, T_BUGUAN + 0.36))
-    if pi > 0:
-        for i, ch in enumerate("喜怒哀惧"):
-            put_text(cv, ch, W / 2 + (i - 1.5) * 230, 420 + 30 * (1 - pi), 170, tuple(GREY), anchor="mm",
-                     op=pi * 0.9)
 
 
 def beat_xnah(cv, t):
@@ -824,10 +820,10 @@ def beat_xnah(cv, t):
 
 def beat_grid(cv, t):
     """14.4–18.6：四格 → 喜 放大成大面板 → 塑料壳 → 揭膜“告别”。"""
-    if t < T_NAYI + 0.05 or t > 18.66:
+    if t < T_NAYI + 0.05 or t > 18.52:
         return
-    ex = eio(prog(t, 18.28, 18.62)); ox = -160 * ex; oex = 1 - ex
-    big = eio(prog(t, 15.38, 15.85))
+    ex = eio(prog(t, 18.18, 18.50)); ox = -160 * ex; oex = 1 - ex
+    big = eio(prog(t, 15.50, 15.95))
     for i, (ch, rn, _, _, cx, _) in enumerate(XNAH):
         if i == 3 and big <= 0:
             continue  # 惧格由 beat_xnah 负责（直到它落位）
@@ -844,7 +840,7 @@ def beat_grid(cv, t):
             x, y = lerp(gx, BIG[0], big) + ox, lerp(gy, BIG[1], big)
             w, h = lerp(CELL_W, BIG[2], big), lerp(CELL_H, BIG[3], big)
             img = cover(fr, w, h, cx=lerp(0.5, 0.40, big), cy=0.35)
-            pl = eio(prog(t, 15.62, 15.98))
+            pl = eio(prog(t, 15.72, 16.06))
             if pl > 0:
                 fake = plastic(img)
                 hh, ww = img.shape[:2]
@@ -898,14 +894,14 @@ def beat_grid(cv, t):
 
 def beat_doc(cv, t):
     """18.5–21.6：演技 skill 文档。"""
-    if t < T_ZHUANYE - 0.1 or t > 21.66:
+    if t < 18.50 or t > 21.50:
         return
-    p = eo(prog(t, T_ZHUANYE - 0.08, T_ZHUANYE + 0.42))
-    ex = eio(prog(t, 21.30, 21.62))
+    p = eo(prog(t, 18.52, 18.96))
+    ex = eio(prog(t, 21.18, 21.48))
     op = p * (1 - ex)
     s = (0.94 + 0.06 * p) * (1 - 0.04 * ex)
     head, body = doc_layers()
-    scroll = eio(prog(t, 19.10, 21.30)) * max(0, body.shape[0] - (DOC_H - DOC_HEAD) + 20)
+    scroll = eio(prog(t, 19.10, 21.18)) * max(0, body.shape[0] - (DOC_H - DOC_HEAD) + 20)
     page = np.empty((DOC_H, DOC_W, 3), np.float32)
     page[:DOC_HEAD] = head
     bs = int(scroll)
@@ -924,17 +920,13 @@ def beat_doc(cv, t):
     place(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * 0.7), X - pad * s, Y - pad * s + 20, s, op)
     m = rr_fill(DOC_W, DOC_H, 20)
     place(cv, L(page * m[..., None], m), X, Y, s, op)
-    pt = prog(t, 19.75, 20.20)
-    if pt > 0:
-        tg = tag_layer()
-        place_c(cv, tg, 1585, 92, s=0.7 + 0.3 * eback(pt, 1.1), op=clamp(pt * 3) * (1 - ex))
 
 
 def beat_cta(cv, t):
     """21.45–23.0：点赞 / 收藏，金线扫过接下一段。"""
-    if t < 21.40:
+    if t < 21.48:
         return
-    p = eo(prog(t, 21.42, 21.72))
+    p = eo(prog(t, 21.50, 21.80))
     fo = 1 - eio(prog(t, T_KAIJIANG + 0.05, T_KAIJIANG + 0.40))
     btn = [(W / 2 - 230, 420, "thumb", T_ZAN + 0.02), (W / 2 + 230, 420, "star", T_CANG + 0.02)]
     for cx, cy, kind, tc in btn:
@@ -946,14 +938,14 @@ def beat_cta(cv, t):
     put_text(cv, "点赞", W / 2 - 230, 610, 72, AMBER, anchor="mt", op=p * fo)
     put_text(cv, "收藏", W / 2 + 230, 610, 72, tuple(CREAM), anchor="mt", op=p * fo)
     # 鼠标
-    path = [(21.46, (1430, 800)), (T_ZAN - 0.04, (W / 2 - 230 + 30, 440)), (T_SHOU - 0.06, (W / 2 - 230 + 30, 440)),
+    path = [(21.52, (1430, 800)), (T_ZAN - 0.04, (W / 2 - 230 + 30, 440)), (T_SHOU - 0.06, (W / 2 - 230 + 30, 440)),
             (T_CANG - 0.04, (W / 2 + 230 + 30, 440)), (T_KAIJIANG, (W / 2 + 230 + 30, 440)), (T_KAIJIANG + 0.4, (1500, 820))]
     pos = path[0][1]
     for (ta, a), (tb, b) in zip(path, path[1:]):
         if t >= ta:
             q = eio(prog(t, ta, tb)); pos = (lerp(a[0], b[0], q), lerp(a[1], b[1], q))
     press = 1 - 0.12 * max(math.sin(math.pi * prog(t, T_ZAN, T_ZAN + 0.14)), math.sin(math.pi * prog(t, T_CANG, T_CANG + 0.14)))
-    cop = eo(prog(t, 21.46, 21.62)) * (1 - prog(t, T_KAIJIANG + 0.15, T_KAIJIANG + 0.45))
+    cop = eo(prog(t, 21.52, 21.66)) * (1 - prog(t, T_KAIJIANG + 0.15, T_KAIJIANG + 0.45))
     place(cv, cursor_layer(), pos[0], pos[1], press, cop)
     # 金线横扫
     sw = prog(t, T_KAIJIANG, 22.85)
@@ -1004,12 +996,12 @@ def main():
         p.wait()
     lst = os.path.join(chk, "chunks.txt")
     open(lst, "w").write("".join(f"file 'chunk_{i}.mp4'\n" for i in range(n)))
-    out = os.path.join(SEG, "第1版.mp4")
+    out = os.path.join(SEG, "第2版.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out], check=True)
     vo = os.path.join(ROOT, "我的部分音频.wav")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", out, "-t", str(T_END), "-i", vo, "-map", "0:v", "-map", "1:a",
                     "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
-                    os.path.join(SEG, "第1版_口播预览.mp4")], check=True)
+                    os.path.join(SEG, "第2版_口播预览.mp4")], check=True)
     print("done", out)
 
 
