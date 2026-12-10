@@ -172,12 +172,12 @@ def ascii_face(im, cell=16):
 # ---------------------------------------------------------------- 帧
 def f01():
     b = bg(0.5)
-    film = cover(grab(COUNTDOWN, 12.05), W, H, cy=0.28, zoom=1.0, crop_bottom=0.24)
+    film = cover(grab(COUNTDOWN, 12.22), W, H, cy=0.28, zoom=1.0, crop_bottom=0.24)
     b.alpha_composite(film.convert("RGBA"))
     vg = Image.new("RGBA", (W, H), (0, 0, 0, 0))
     ImageDraw.Draw(vg).rectangle((0, 0, W, H), fill=(0, 0, 0, 0))
     vtext(b, "陈桂林", 1600, 150, 170, color=CREAM)
-    label(b, "① 0:00.0–0:01.2  冷开场：原片陈桂林全屏（已裁掉原片硬字幕）")
+    label(b, "① 0:00.0–0:01.2  冷开场：原片陈桂林全屏，从 12.0s 起播，开口就是嘶吼（已裁掉原片硬字幕）")
     safe_guide(b); return b
 
 
