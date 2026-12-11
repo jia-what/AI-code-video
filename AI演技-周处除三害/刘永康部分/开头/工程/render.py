@@ -682,7 +682,7 @@ def frame(tn):
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
-WAV3 = os.path.join(SEG, "检查", "开头底片_第5版.wav")
+WAV3 = os.path.join(SEG, "检查", "开头底片_第6版.wav")
 
 
 # ------------------------------------------------------------------ 第4版：新开场（方案 A）
@@ -722,7 +722,7 @@ def cd_frame(src):
     return f32(cd_reader().get(src))
 
 
-@functools.lru_cache(maxsize=4)
+@functools.lru_cache(maxsize=8)
 def strip_layer(rot=0):
     """一整条长胶片（原片表情重复 3 遍，按 rot 错开顺序），含片孔。返回 (彩色, 字符画, alpha)。"""
     srcs = (STRIP_SRC[rot:] + STRIP_SRC[:rot]) * 3
@@ -745,67 +745,114 @@ def strip_layer(rot=0):
     return col, asc, a
 
 
-# 四条胶片：第一条先从右边甩进来；0.40 起缩小归位，另外三条从左右交替甩进来。都在字幕区上方。
-ROW_S = 0.55
-ROWS = [  # (最终中心 y, 滚动速度 px/s, 甩进方向 +1=从右 -1=从左, 甩进开始, 起始偏移, 错开)
-    (545, -560, +1, 0.00, -260, 0),
-    (350, +480, -1, 0.44, -1500, 3),
-    (740, -520, +1, 0.50, -700, 5),
-    (155, +500, -1, 0.56, -2100, 2),
+# 胶片像拉铁链一样从画面外被拽进来：第一条先出来，紧接着几条从不同方向、不同角度一起拽进来，互相交叉。
+# 每条：(中心 cx, cy, 角度°, 缩放, 拉动方向 ±1 沿胶片轴, 开始时间, 拉进时长, 之后继续拖动速度 px/s, 错开)
+# 都避开字幕区（x 300–1620 内 y≥880 保持干净）。
+CHAINS = [
+    (960, 470,  -7, 0.72, -1, 0.00, 0.30, 420, 0),   # 第一条：从右往左拽进来
+    (220, 430, -70, 0.50, +1, 0.40, 0.26, 380, 3),   # 左侧，从上往下拽
+    (960, 235,  13, 0.52, +1, 0.45, 0.24, 460, 5),   # 上方斜条，从左往右拽
+    (1720, 430, 76, 0.50, -1, 0.49, 0.26, 400, 2),   # 右侧，从下往上拽
+    (960, 712,   4, 0.48, -1, 0.56, 0.24, 440, 6),   # 下方，从右往左拽
 ]
 
 
-def row_geom(k, t):
-    yc, v, d, te, x0, _ = ROWS[k]
-    if k == 0:
-        q = eio(prog(t, 0.40, 0.62))
-        sc, y = lerp(1.0, ROW_S, q), lerp(520, yc, q)
-        win = 0.28
-    else:
-        sc, y, win = ROW_S, yc, 0.26
-    e = prog(t, te, te + win)
-    enter = d * W * 1.25 * (1 - eo(e))
-    x = x0 + v * t + enter
-    # 速度（估运动模糊）
-    e2 = prog(t + 1 / 60, te, te + win)
-    vx = (d * W * 1.25 * (1 - eo(e2)) - enter) * 60 + v
-    return x, y, sc, vx, e > 0
+@functools.lru_cache(maxsize=16)
+def strip_scaled(rot, sc):
+    col, asc, al = strip_layer(rot)
+    h, w = al.shape
+    sz = (int(round(w * sc)), int(round(h * sc)))
+    rs = lambda im: cv2.resize(im, sz, interpolation=cv2.INTER_AREA)
+    a = rs(al)
+    return rs(col) * a[..., None], rs(asc) * a[..., None], a        # premultiplied
+
+
+def _pull(p):
+    """一下、再一下的拽：第一把拽 68%，顿一下，第二把拽到位、略微回弹。"""
+    if p <= 0:
+        return 0.0
+    if p < 0.48:
+        return 0.68 * eo(p / 0.48)
+    if p < 0.58:
+        return 0.68 + 0.02 * (p - 0.48) / 0.10
+    return 0.70 + 0.30 * eback(min(1.0, (p - 0.58) / 0.42))
+
+
+def _u_span(cx, cy, th):
+    c, s_ = math.cos(th), math.sin(th)
+    us = [(x - cx) * c + (y - cy) * s_ for x in (0, W) for y in (0, H)]
+    return min(us), max(us)
+
+
+def chain_pose(k, t):
+    """返回 (仿射矩阵 strip像素→屏幕, 是否可见)。"""
+    cx, cy, ang, sc, d, te, dur, vd, rot = CHAINS[k]
+    if t < te:
+        return None
+    th = math.radians(ang)
+    c, s_ = math.cos(th), math.sin(th)
+    umin, umax = _u_span(cx, cy, th)
+    _, _, al = strip_scaled(rot, sc)
+    hs, ws = al.shape
+    p = (t - te) / dur
+    if d > 0:      # 头在 +u 端，往 +u 拉
+        h0, h1 = umin - 10, umax + 260
+    else:          # 头在 -u 端，往 -u 拉
+        h0, h1 = umax + 10, umin - 260
+    head = h0 + (h1 - h0) * _pull(p) + d * vd * (t - te)
+    a = head - ws if d > 0 else head                                 # 胶片像素 0 在屏幕 u 上的位置
+    # 每一把拽之后横向抖一下（铁链的颤）
+    v_off = 0.0
+    for tg in (te, te + 0.58 * dur):
+        dt = t - tg
+        if dt > 0:
+            v_off += 7 * math.sin(2 * math.pi * 13 * dt) * math.exp(-dt * 11)
+    # strip 像素 (px,qy) → u = a + px, v = qy - hs/2 + v_off
+    tx = cx + c * a - s_ * (v_off - hs / 2)
+    ty = cy + s_ * a + c * (v_off - hs / 2)
+    return np.float32([[c, -s_, tx], [s_, c, ty]])
+
+
+SH_GUARD = np.ones((H, W), np.float32)                             # 影子也不进字幕区
+SH_GUARD[:, 300:1620] *= np.clip((880 - np.arange(H, dtype=np.float32)) / 30, 0, 1)[:, None]
 
 
 def strips_canvas(t, asc_mix_x=None):
-    """把四条胶片合成到整帧：返回 (颜色, alpha)。asc_mix_x：屏幕上这个 x 左边用字符画。"""
+    """把所有胶片合成到整帧：返回 (颜色, alpha)。asc_mix_x：屏幕上这个 x 左边用字符画。"""
     P = np.zeros((H, W, 3), np.float32); A = np.zeros((H, W), np.float32)
-    for k in range(len(ROWS)):
-        x, y, sc, vx, on = row_geom(k, t)
-        if not on:
+    xs = np.arange(W, dtype=np.float32)
+    for k in range(len(CHAINS)):
+        M = chain_pose(k, t)
+        if M is None:
             continue
-        col, asc, al = strip_layer(ROWS[k][5])
-        h, w = al.shape
-        u0 = int(max(0, math.floor(-x / sc))); u1 = int(min(w, math.ceil((W - x) / sc)))
-        if u1 - u0 < 2:
-            continue
-        X0 = x + u0 * sc
-        tw = max(2, int(round((u1 - u0) * sc))); th = max(2, int(round(h * sc)))
-        def rs(img):
-            return cv2.resize(img[:, u0:u1], (tw, th), interpolation=cv2.INTER_AREA)
-        pc, pa = rs(col), rs(al)
-        if asc_mix_x is not None:
-            pa_s = rs(asc)
-            xs = X0 + np.arange(tw, dtype=np.float32)
+        rot, sc = CHAINS[k][8], CHAINS[k][3]
+        pc, pa_s, al = strip_scaled(rot, sc)
+        # 运动模糊：在快门时间内多采几次
+        M2 = chain_pose(k, t + 1 / 240)
+        sp = 0.0 if M2 is None else float(np.hypot(*(M2[:, 2] - M[:, 2]))) * 240
+        n = int(np.clip(sp * (0.5 / 60) / 6, 1, 14))
+        lc = np.zeros((H, W, 3), np.float32); la = np.zeros((H, W), np.float32); ls = None
+        for i in range(n):
+            tt = t + (i / max(1, n - 1) - 0.5) * (0.5 / 60) if n > 1 else t
+            Mi = chain_pose(k, tt) if n > 1 else M
+            if Mi is None:
+                continue
+            lc += cv2.warpAffine(pc, Mi, (W, H), flags=cv2.INTER_LINEAR, borderValue=0)
+            la += cv2.warpAffine(al, Mi, (W, H), flags=cv2.INTER_LINEAR, borderValue=0)
+            if asc_mix_x is not None:
+                w_ = cv2.warpAffine(pa_s, Mi, (W, H), flags=cv2.INTER_LINEAR, borderValue=0)
+                ls = w_ if ls is None else ls + w_
+        lc /= n; la /= n
+        if ls is not None:
+            ls /= n
             mm = (xs < asc_mix_x).astype(np.float32)[None, :, None]
-            pc = pc * (1 - mm) + pa_s * mm
-        blur = int(min(120, abs(vx) / 60 * 0.9))
-        if blur > 2:
-            pc = cv2.blur(pc, (blur, 1)); pa = cv2.blur(pa, (blur, 1))
-        lay = L(pc * pa[..., None], pa)
-        # 合到画布（premultiplied over）
-        Y0 = int(round(y - th / 2)); Xi = int(round(X0))
-        ys0, ys1 = max(0, Y0), min(H, Y0 + th); xs0, xs1 = max(0, Xi), min(W, Xi + tw)
-        if ys1 <= ys0 or xs1 <= xs0:
-            continue
-        sp = lay.p[ys0 - Y0:ys1 - Y0, xs0 - Xi:xs1 - Xi]; sa = lay.a[ys0 - Y0:ys1 - Y0, xs0 - Xi:xs1 - Xi]
-        P[ys0:ys1, xs0:xs1] = sp + P[ys0:ys1, xs0:xs1] * (1 - sa[..., None])
-        A[ys0:ys1, xs0:xs1] = sa + A[ys0:ys1, xs0:xs1] * (1 - sa)
+            lc = lc * (1 - mm) + ls * mm
+        # 压在下面那条上的影子
+        sh = cv2.GaussianBlur(cv2.resize(la, (W // 4, H // 4)), (0, 0), 5)
+        sh = cv2.resize(np.roll(np.roll(sh, 3, 0), 2, 1), (W, H)) * 0.45 * SH_GUARD
+        P = P * (1 - sh[..., None]); A = A + sh * 0.6 * (1 - A)
+        P = lc + P * (1 - la[..., None])
+        A = la + A * (1 - la)
     return P, A
 
 
@@ -870,27 +917,47 @@ def cd_lm(src):
     return None if P is None else np.asarray(P, np.float32)
 
 
+FACE_MODEL = "/tmp/claude-0/s/406207035541/scratchpad/models/face_landmarker.task"
+
+
+@functools.lru_cache(maxsize=1)
+def qm_lm():
+    """底片里“轻蔑”第一帧（新时间轴 QM_N 那一帧）的人脸关键点，网格最后要对准它。"""
+    path = os.path.join(SEG, "检查", "qm_first_lm.npy")
+    if os.path.exists(path):
+        return np.load(path)
+    import mediapipe as mp
+    from mediapipe.tasks.python import vision, BaseOptions
+    det = vision.FaceLandmarker.create_from_options(vision.FaceLandmarkerOptions(
+        base_options=BaseOptions(model_asset_path=FACE_MODEL)))
+    img = (np.clip(base(old_t(QM_IN)), 0, 1) * 255 + 0.5).astype(np.uint8)
+    r = det.detect(mp.Image(image_format=mp.ImageFormat.SRGB, data=np.ascontiguousarray(img)))
+    P = np.array([[l.x * W, l.y * H] for l in r.face_landmarks[0]], np.float32)
+    np.save(path, P)
+    return P
+
+
 def scene_line(t):
-    """原片台词（1 倍速，和插入的原声同一起点）→ 扫成网格 → 网格变成“轻蔑”的脸。"""
+    """原片台词（1 倍速，和插入的原声同一起点）→ 扫成网格 → 网格变形、对准下一镜“轻蔑”的脸 → 显出下一镜。"""
     src = t - INS_AT
     film = cd_frame(min(src, INS_LEN - 1 / 60))
     if t < SCAN_B[0]:
         return film
     B = bg(t + 20.0)
     xx = np.arange(W, dtype=np.float32)
-    sx = lerp(-80, W + 80, eio(prog(t, *SCAN_B)))
+    sx = lerp(-80, W + 300, eio(prog(t, *SCAN_B)))                  # 扫到底，右边不留原片
     mix = np.clip((sx - xx) / 220, 0, 1)
-    keep = 0.22 * (1 - eio(prog(t, SCAN_B[1] - 0.05, SCAN_B[1] + 0.20)))
+    keep = 0.22 * (1 - eio(prog(t, SCAN_B[1] - 0.10, MORPH_B[1] - 0.05)))
     dark = B * (1 - keep) + film * keep
     cv = film * (1 - mix[None, :, None]) + dark * mix[None, :, None]
     Pf = cd_lm(min(src, INS_LEN - 1 / 60))
-    Pq = emo_lm(0, 0.0)
+    Pq = qm_lm()
     mq = eio(prog(t, *MORPH_B))
     P = Pf if Pf is not None else Pq
     P = P * (1 - mq) + Pq * mq
-    qm_in = eio(prog(t, MORPH_B[1] - 0.10, QM_N))                    # 复刻片从网格下面显形
+    qm_in = eio(prog(t, MORPH_B[1] - 0.12, QM_N))                    # 下一镜从网格下面显形（和接下来那一帧完全一样）
     if qm_in > 0:
-        cv = cv * (1 - qm_in) + f32(clip_frames(0, 0.0, 0.1)[0]) * qm_in
+        cv = cv * (1 - qm_in) + base(old_t(max(QM_IN, t - INS_LEN))) * qm_in
     mo = 1 - eio(prog(t, MORPH_B[1], QM_N + 0.06))
     draw_mesh(cv, P, mo, xmax=sx if t < SCAN_B[1] else None)
     if -40 < sx < W + 40 and t < SCAN_B[1] + 0.05:
@@ -949,7 +1016,7 @@ def render_range(f0, f1, out):
 def main():
     from PIL import Image
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "开头_第5版"
+    name = "开头_第6版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
