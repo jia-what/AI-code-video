@@ -682,7 +682,7 @@ def frame(tn):
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
-WAV3 = os.path.join(SEG, "检查", "开头底片_第4版.wav")
+WAV3 = os.path.join(SEG, "检查", "开头底片_第5版.wav")
 
 
 # ------------------------------------------------------------------ 第4版：新开场（方案 A）
@@ -722,19 +722,21 @@ def cd_frame(src):
     return f32(cd_reader().get(src))
 
 
-@functools.lru_cache(maxsize=1)
-def strip_layer():
-    """整条胶片（含片孔）、每格放一张原片表情。返回 (彩色, 字符画, alpha)。"""
-    n = len(STRIP_SRC)
+@functools.lru_cache(maxsize=4)
+def strip_layer(rot=0):
+    """一整条长胶片（原片表情重复 3 遍，按 rot 错开顺序），含片孔。返回 (彩色, 字符画, alpha)。"""
+    srcs = (STRIP_SRC[rot:] + STRIP_SRC[:rot]) * 3
+    n = len(srcs)
     mh = 46
     w, h = n * (FW + FGAP) + FGAP, FH + 2 * mh
     col = np.zeros((h, w, 3), np.float32) + np.array([0.06, 0.055, 0.05], np.float32)
-    asc = col.copy()
-    for k, src in enumerate(STRIP_SRC):
+    for k, src in enumerate(srcs):
         img = cv2.resize(cd_still(src), (FW, FH), interpolation=cv2.INTER_AREA)
         x = FGAP + k * (FW + FGAP)
         col[mh:mh + FH, x:x + FW] = img
-        asc[mh:mh + FH, x:x + FW] = r1.ascii_img(img)
+    asc = col.copy()
+    asc[mh:mh + FH] = r1.ascii_img(col[mh:mh + FH])
+    asc[mh:mh + FH][np.broadcast_to((np.arange(w) % (FW + FGAP) < FGAP)[None, :, None], asc[mh:mh + FH].shape)] = 0.055
     a = np.ones((h, w), np.float32)
     hole = rr_fill(22, 15, 4)
     for x in range(14, w - 30, 44):                                 # 片孔
@@ -743,45 +745,97 @@ def strip_layer():
     return col, asc, a
 
 
+# 四条胶片：第一条先从右边甩进来；0.40 起缩小归位，另外三条从左右交替甩进来。都在字幕区上方。
+ROW_S = 0.55
+ROWS = [  # (最终中心 y, 滚动速度 px/s, 甩进方向 +1=从右 -1=从左, 甩进开始, 起始偏移, 错开)
+    (545, -560, +1, 0.00, -260, 0),
+    (350, +480, -1, 0.44, -1500, 3),
+    (740, -520, +1, 0.50, -700, 5),
+    (155, +500, -1, 0.56, -2100, 2),
+]
+
+
+def row_geom(k, t):
+    yc, v, d, te, x0, _ = ROWS[k]
+    if k == 0:
+        q = eio(prog(t, 0.40, 0.62))
+        sc, y = lerp(1.0, ROW_S, q), lerp(520, yc, q)
+        win = 0.28
+    else:
+        sc, y, win = ROW_S, yc, 0.26
+    e = prog(t, te, te + win)
+    enter = d * W * 1.25 * (1 - eo(e))
+    x = x0 + v * t + enter
+    # 速度（估运动模糊）
+    e2 = prog(t + 1 / 60, te, te + win)
+    vx = (d * W * 1.25 * (1 - eo(e2)) - enter) * 60 + v
+    return x, y, sc, vx, e > 0
+
+
+def strips_canvas(t, asc_mix_x=None):
+    """把四条胶片合成到整帧：返回 (颜色, alpha)。asc_mix_x：屏幕上这个 x 左边用字符画。"""
+    P = np.zeros((H, W, 3), np.float32); A = np.zeros((H, W), np.float32)
+    for k in range(len(ROWS)):
+        x, y, sc, vx, on = row_geom(k, t)
+        if not on:
+            continue
+        col, asc, al = strip_layer(ROWS[k][5])
+        h, w = al.shape
+        u0 = int(max(0, math.floor(-x / sc))); u1 = int(min(w, math.ceil((W - x) / sc)))
+        if u1 - u0 < 2:
+            continue
+        X0 = x + u0 * sc
+        tw = max(2, int(round((u1 - u0) * sc))); th = max(2, int(round(h * sc)))
+        def rs(img):
+            return cv2.resize(img[:, u0:u1], (tw, th), interpolation=cv2.INTER_AREA)
+        pc, pa = rs(col), rs(al)
+        if asc_mix_x is not None:
+            pa_s = rs(asc)
+            xs = X0 + np.arange(tw, dtype=np.float32)
+            mm = (xs < asc_mix_x).astype(np.float32)[None, :, None]
+            pc = pc * (1 - mm) + pa_s * mm
+        blur = int(min(120, abs(vx) / 60 * 0.9))
+        if blur > 2:
+            pc = cv2.blur(pc, (blur, 1)); pa = cv2.blur(pa, (blur, 1))
+        lay = L(pc * pa[..., None], pa)
+        # 合到画布（premultiplied over）
+        Y0 = int(round(y - th / 2)); Xi = int(round(X0))
+        ys0, ys1 = max(0, Y0), min(H, Y0 + th); xs0, xs1 = max(0, Xi), min(W, Xi + tw)
+        if ys1 <= ys0 or xs1 <= xs0:
+            continue
+        sp = lay.p[ys0 - Y0:ys1 - Y0, xs0 - Xi:xs1 - Xi]; sa = lay.a[ys0 - Y0:ys1 - Y0, xs0 - Xi:xs1 - Xi]
+        P[ys0:ys1, xs0:xs1] = sp + P[ys0:ys1, xs0:xs1] * (1 - sa[..., None])
+        A[ys0:ys1, xs0:xs1] = sa + A[ys0:ys1, xs0:xs1] * (1 - sa)
+    return P, A
+
+
 def scene_intro(t):
     cv = bg(t + 20.0)
-    col, asc, a = strip_layer()
-    h, w = a.shape
-    # 胶片匀速左移；“练成”扫描线左→右把它编译成字符
-    x0 = -60 - 260 * t
-    y0 = 520 - h / 2
     sc = prog(t, T_LIAN, T_LIAN + 0.32)
-    sx = lerp(-60, W + 60, eio(sc))                                  # 屏幕坐标
-    img = col.copy()
+    sx = lerp(-60, W + 60, eio(sc))
     g = eio(prog(t, 1.52, T_SK + 0.04))
+    tt = min(t, 1.60)                                                # 收拢时胶片停住
     if g > 0:
-        img = asc.copy()
-    elif sc > 0:
-        cx = int(clamp(sx - x0, 0, w))
-        img[:, :cx] = asc[:, :cx]
-    # 收拢：往中间压扁、变亮、淡掉
-    op = eo(prog(t, 0.0, 0.18)) * (1 - g ** 3)
+        P, A = strips_canvas(tt, asc_mix_x=W * 3)
+    else:
+        P, A = strips_canvas(tt, asc_mix_x=sx if sc > 0 else None)
+    op = 1 - g ** 3
     if op > 0.003:
-        sxk, syk = lerp(1.0, 0.04, g), lerp(1.0, 0.25, g)
-        lay = L(img * a[..., None], a)
-        # 以屏幕中心为缩放中心
-        X = 960 + (x0 - 960) * sxk; Y = 520 + (y0 - 520) * syk
-        lw, lh = max(2, int(w * sxk)), max(2, int(h * syk))
-        p = cv2.resize(lay.p, (lw, lh), interpolation=cv2.INTER_AREA)
-        al = cv2.resize(lay.a, (lw, lh), interpolation=cv2.INTER_AREA)
-        if g > 0:
-            p = p + AMBER * al[..., None] * 0.6 * g
+        if g > 0:                                                    # 收拢：往中间压扁、变亮、拉丝
+            sxk, syk = lerp(1.0, 0.04, g), lerp(1.0, 0.25, g)
+            M = np.float32([[sxk, 0, 960 * (1 - sxk)], [0, syk, 520 * (1 - syk)]])
+            P = cv2.warpAffine(P, M, (W, H), flags=cv2.INTER_AREA); A = cv2.warpAffine(A, M, (W, H), flags=cv2.INTER_AREA)
+            P = P + AMBER * A[..., None] * 0.6 * g
             k = int(1 + 40 * g) | 1
-            p = cv2.blur(p, (k, 1)); al = cv2.blur(al, (k, 1))
-        place(cv, L(np.clip(p, 0, 1), al), X, Y, op=op)
+            P = cv2.blur(P, (k, 1)); A = cv2.blur(A, (k, 1))
+        cv = cv * (1 - A[..., None] * op) + np.clip(P, 0, 1) * op
     if 0 < sc < 1:                                                    # 扫描线本体
         xx = np.arange(W, dtype=np.float32)
         band = np.exp(-((xx - sx) / 7) ** 2)[None, :, None] * 0.9 + np.exp(-((xx - sx) / 60) ** 2)[None, :, None] * 0.18
         yy = np.arange(H, dtype=np.float32)
-        vm = ((yy > y0 - 30) & (yy < y0 + h + 30)).astype(np.float32)[:, None, None]
+        vm = ((yy > 40) & (yy < 860)).astype(np.float32)[:, None, None]
         cv = cv + band * vm * AMBER * (1 - cv)
     if g > 0:                                                         # 收拢时中间一团光
-        r = cv2.GaussianBlur(np.zeros((H, W), np.float32), (1, 1), 0)
         yy, xx = np.mgrid[0:H:4, 0:W:4].astype(np.float32)
         gl = np.exp(-(((xx - 960) / (300 * (1 - 0.5 * g))) ** 2 + ((yy - 520) / (90 + 40 * g)) ** 2)) * 0.9 * g * (1 - eio(prog(t, T_SK, T_SK + 0.25)))
         gl = cv2.resize(gl, (W, H))[..., None]
@@ -895,7 +949,7 @@ def render_range(f0, f1, out):
 def main():
     from PIL import Image
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "开头_第4版"
+    name = "开头_第5版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
