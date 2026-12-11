@@ -634,224 +634,559 @@ def scene_mouth(cv, t):
             text_wipe(cv, "下唇轻颤", LENS_C[0] - 300, 762 + yoff, 76, AMBER, f2, op=op)
 
 
-# =================================================================== ⑥ 164.5–171.6 微表情公式
-CARDS = [("眼神", "情绪 + 视线", 430, T_JIA + 0.06), ("嘴巴", "情绪 + 微动作", 430, T_JIA + 0.20),
-         ("眉头", "", 270, T_MEI), ("呼吸", "", 270, T_HUXI)]
-CARD_H, PLUS_W = 300, 76
-CARD_Y = 330
+# =================================================================== ⑥⑦ 164.3–177.5 舞台：线稿脸 → 微表情公式 → 反向限制 → 伪人
+# 参照上一期没有素材时的插画段落（暗底 + 暖光锥 + 颗粒 + 发光线稿 + 衬线字逐字出），
+# 以及上一期“伪人”那段的素材表现（素材铺满全屏、琥珀细线标注、竖排大字、三联竖条 + 抖动金线、暗浪淹没）。
+SERIF_B = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"
+NAVY = np.array([0.036, 0.040, 0.056], np.float32)
+LINE = np.array([0.94, 0.88, 0.77], np.float32)        # 线稿暖白
+LIPC = np.array([0.78, 0.22, 0.17], np.float32)        # 插画唇色
+WARM = np.array([0.95, 0.62, 0.28], np.float32)        # 光锥
+
+ST_IN = (164.28, 164.62)                               # 舞台淡入
+DRAW = (164.36, 164.96)                                # 线稿画出
+FLY = (166.88, 167.42)                                 # 标签飞成公式
+FB_OUT = (169.45, 169.95)                              # 公式退场
+PUSH = (171.12, 171.55)                                # 线稿推近到素材位置
+FT_IN = (171.30, 171.62)                               # 素材在线稿下面淡入
+HEAD_MV = (171.18, 171.52)                             # “反向限制”挪到右上
+TRI = (175.08, 175.46)                                 # 三联竖条
+WAVE = (176.98, 177.46)                                # 规避掉：暗浪淹没
+
+R1_T = [171.64, 171.78, 171.88, 172.12, 172.32]        # 不五官扭曲（逐字跟口播）
+R2_T = [172.66, 172.84, 173.04, 173.18, 173.34, 173.48, 173.64]
+R3_T = [173.96, 174.20, 174.42, 174.58, 174.76]
+TITLE_T = [167.66, 167.82, 168.04, 168.24, 168.42]     # 微表情公式
+FX_T = [170.54, 170.62, 170.70, 170.78]                # 反向限制
 
 
-def card_xs():
-    tot = sum(c[2] for c in CARDS) + PLUS_W * (len(CARDS) - 1)
+@functools.lru_cache(maxsize=1)
+def stage_base():
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    r = np.sqrt(((xx - W / 2) / (W * 0.60)) ** 2 + ((yy - H * 0.45) / (H * 0.80)) ** 2)
+    img = NAVY[None, None, :] * (1.30 - 0.60 * np.clip(r, 0, 1.4))[..., None]
+    # 顶上打下来的暖光锥（带网点）
+    hw = 70 + 0.40 * (yy + 60)
+    d = np.abs(xx - W / 2) / hw
+    cone = np.clip((1.0 - d) / 0.22, 0, 1) ** 1.5 * np.clip(1 - yy / (H * 1.25), 0, 1) ** 0.8
+    g = 7.0
+    fx = (xx % g) - g / 2; fy = (yy % g) - g / 2
+    dd = np.sqrt(fx ** 2 + fy ** 2) / (g * 0.62)
+    dots = np.clip((cone * 0.9 - dd) * 4 + 0.5, 0, 1)
+    light = cone * 0.55 + dots * cone * 0.45
+    img = img + WARM[None, None, :] * light[..., None] * 0.19
+    return img.astype(np.float32)
+
+
+@functools.lru_cache(maxsize=6)
+def grain(i):
+    rng = np.random.default_rng(100 + i)
+    n = rng.standard_normal((H, W)).astype(np.float32)
+    return cv2.GaussianBlur(n, (0, 0), 0.7) * 0.020
+
+
+def stage_img(t):
+    return stage_base() + grain(int(t * 12) % 6)[..., None]
+
+
+# ------------------------------------------------------------------ 线稿脸（用夸张哭泣素材里他平静时的那一帧的人脸关键点画）
+KQ_N = 0.30
+JAW = [454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176, 149, 150, 136, 172, 58, 132, 93, 234]
+TOP = [234, 127, 162, 21, 54, 103, 67, 109, 10, 338, 297, 332, 284, 251, 389, 356, 454]
+BROWS = [([70, 63, 105, 66, 107], [46, 53, 52, 65, 55]), ([300, 293, 334, 296, 336], [276, 283, 282, 295, 285])]
+EYE_R = [263, 466, 388, 387, 386, 385, 384, 398, 362, 382, 381, 380, 374, 373, 390, 249, 263]
+NOSE_SIDE = [193, 122, 196, 3, 51, 45]
+NOSE_BASE = [129, 98, 97, 2, 326, 327, 358]
+MOUTH_LINE = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308]
+KQ_A, KQ_Y0, KQ_S = 200.0, 201.0, 1.12                 # 素材铺满：源 (x-200, y-201)×1.12
+
+
+@functools.lru_cache(maxsize=1)
+def kq_neutral():
+    return T4.at("kq", KQ_N).astype(np.float32)
+
+
+@functools.lru_cache(maxsize=1)
+def face_metrics():
+    P = kq_neutral()
+    c = (P[JAW + TOP].min(0) + P[JAW + TOP].max(0)) / 2
+    fw = float(np.ptp(P[JAW][:, 0])); fh = float(P[152, 1] - P[10, 1])
+    return c, fw, fh
+
+
+def _bez(p0, p1, p2, n=14):
+    u = np.linspace(0, 1, n)[:, None]
+    return (1 - u) ** 2 * p0 + 2 * (1 - u) * u * p1 + u ** 2 * p2
+
+
+def lineart(P, breath=0.0):
+    """源坐标里的线稿：{名字: 折线}。breath>0 时肩膀/领口抬起（源像素）。"""
+    c, fw, fh = face_metrics()
+    out = {}
+    out["jaw"] = P[JAW]
+    top = P[TOP]
+    cc = (P[JAW + TOP].min(0) + P[JAW + TOP].max(0)) / 2
+    hair = cc + (top - cc) * np.array([1.13, 1.20]) + np.array([0, -0.03 * fh])
+    hair[0] = P[234] + np.array([-0.02 * fw, -0.05 * fh]); hair[-1] = P[454] + np.array([0.02 * fw, -0.05 * fh])
+    out["hair"] = hair
+    for k, (a, b) in enumerate([(127, 93), (356, 323)]):                    # 耳朵
+        p0, p2 = P[a], P[b]
+        sgn = -1 if k == 0 else 1
+        p1 = (p0 + p2) / 2 + np.array([sgn * 0.13 * fw, 0])
+        out[f"ear{k}"] = _bez(p0, p1, p2)
+    for k, (up, lo) in enumerate(BROWS):
+        out[f"brow{k}"] = np.vstack([P[up], P[lo][::-1], P[up][:1]])
+    out["eye0"] = P[r2.F.EYE_L]; out["eye1"] = P[EYE_R]
+    out["nose_s"] = P[NOSE_SIDE]; out["nose_b"] = P[NOSE_BASE]
+    out["lips"] = P[LIP_OUT]; out["mouth"] = P[MOUTH_LINE]
+    chin = P[152]
+    nl = np.array([c[0] - 0.22 * fw, P[136, 1]]); nr = np.array([c[0] + 0.22 * fw, P[365, 1]])
+    ny = chin[1] + 0.26 * fh - breath
+    out["neck0"] = np.array([nl, [nl[0] - 0.01 * fw, ny]]); out["neck1"] = np.array([nr, [nr[0] + 0.01 * fw, ny]])
+    sy = chin[1] + 0.36 * fh - breath
+    out["sh0"] = _bez(np.array([nl[0] - 0.01 * fw, ny]), np.array([c[0] - 0.55 * fw, ny + 0.02 * fh]), np.array([c[0] - 0.95 * fw, sy]))
+    out["sh1"] = _bez(np.array([nr[0] + 0.01 * fw, ny]), np.array([c[0] + 0.55 * fw, ny + 0.02 * fh]), np.array([c[0] + 0.95 * fw, sy]))
+    return out
+
+
+ORDER = [("jaw", 0.00, 0.50), ("hair", 0.05, 0.60), ("ear0", 0.30, 0.55), ("ear1", 0.30, 0.55),
+         ("brow0", 0.25, 0.55), ("brow1", 0.25, 0.55), ("eye0", 0.20, 0.50), ("eye1", 0.20, 0.50),
+         ("nose_s", 0.32, 0.60), ("nose_b", 0.40, 0.65), ("lips", 0.38, 0.70), ("mouth", 0.45, 0.72),
+         ("neck0", 0.50, 0.72), ("neck1", 0.50, 0.72), ("sh0", 0.62, 0.95), ("sh1", 0.62, 0.95)]
+FEATS = ("brow0", "brow1", "eye0", "eye1", "nose_s", "nose_b", "lips", "mouth")
+
+
+def fill_poly(cv, pts, col, op, feather=1.0, glow=0.0):
+    pts = np.asarray(pts, np.float32)
+    pad = int(6 + glow * 30)
+    x0, y0 = np.floor(pts.min(0)).astype(int) - pad; x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
+    w, h = x1 - x0, y1 - y0
+    if w <= 2 or h <= 2 or op <= 0.003:
+        return
+    m = np.zeros((h, w), np.float32)
+    cv2.fillPoly(m, [np.int32((pts - [x0, y0]) * 8)], 1.0, cv2.LINE_AA, shift=3)
+    if feather > 0:
+        m = cv2.GaussianBlur(m, (0, 0), feather)
+    if glow > 0:
+        gm = cv2.GaussianBlur(m, (0, 0), 6 + glow * 10) * glow
+        place(cv, L(np.ones((h, w, 3), np.float32) * col * gm[..., None], gm), x0, y0, op=op * 0.8)
+    place(cv, L(np.ones((h, w, 3), np.float32) * col * m[..., None], m), x0, y0, op=op)
+
+
+SKIN = np.array([0.20, 0.125, 0.088], np.float32)
+HAIRC = np.array([0.055, 0.048, 0.044], np.float32)
+
+
+def draw_face(cv, P, xf, t, draw=1.0, op=1.0, lit=None, breath=0.0, keep=None, amber_feats=0.0, wob=0.0,
+              fills=0.0, fill_feats=True, body_op=1.0):
+    """xf(pts)→画面坐标。draw 0..1 线稿画出进度；lit: {"eye","lip","brow"} 0..1 点亮；keep 只画这些部件；
+    fills：脸/头发/脖子的底色；body_op：五官以外的线条透明度。"""
+    lit = lit or {}
+    paths = lineart(P, breath)
+    if fills > 0:
+        fo = op * fills
+        n0, n1 = xf(paths["neck0"]), xf(paths["neck1"])
+        fill_poly(cv, [n0[0], n0[1], n1[1], n1[0]], SKIN * 0.8, fo, 1.0)
+        hair = xf(paths["hair"]); top = xf(P[TOP])
+        fill_poly(cv, np.vstack([hair, top[::-1]]), HAIRC, fo, 1.5)
+        fill_poly(cv, xf(np.vstack([P[JAW], P[TOP][1:]])), SKIN, fo, 1.5)
+    for name, a, b in ORDER:
+        if keep is not None and name not in keep:
+            continue
+        o_ = op if name in FEATS else op * body_op
+        if o_ <= 0.003:
+            continue
+        q = clamp((draw - a) / (b - a)) if draw < 1 else 1.0
+        if q <= 0:
+            continue
+        pts = xf(paths[name])
+        if wob > 0 and name in FEATS:
+            c = pts.mean(0)
+            k = np.arange(len(pts))
+            pts = c + (pts - c) * (1 + 0.10 * wob) + np.stack([np.sin(k * 1.9 + t * 11), np.cos(k * 1.3 + t * 9)], -1) * 4 * wob
+        e = eo(q)
+        kind = "eye" if name.startswith("eye") else "lip" if name in ("lips", "mouth") else "brow" if name.startswith("brow") else ""
+        lv = lit.get(kind, 0.0) if kind else 0.0
+        if name in FEATS:
+            lv = max(lv, amber_feats)
+        col = LINE * (1 - lv) + AMBER * lv
+        if fill_feats and kind == "brow" and lv > 0 and q >= 1:
+            fill_poly(cv, pts, AMBER, o_ * lv, 1.0, glow=0.5)
+        if fill_feats and kind == "lip" and name == "lips" and q >= 1:
+            fill_poly(cv, pts, LIPC * (1 - 0.25 * lv) + AMBER * 0.25 * lv, o_ * (0.55 + 0.40 * lv) * float(fill_feats), 1.2,
+                      glow=0.4 * lv)
+        draw_line(cv, partial(pts, e), 3.2 if name in FEATS else 2.8, col, o_ * (0.88 + 0.12 * lv), glow=0.25 + 0.35 * lv)
+        if kind == "eye" and q >= 1:
+            ic = 468 if name == "eye0" else 473
+            ir = 469 if name == "eye0" else 474
+            c0 = xf(P[[ic]])[0]
+            rad = float(np.linalg.norm(xf(P[[ir]])[0] - c0)) * 1.05
+            dot(cv, c0[0], c0[1], rad, LINE * (1 - lv) + AMBER * lv, op * (0.55 + 0.45 * lv))
+            dot(cv, c0[0], c0[1], rad * 0.45, NAVY, op)
+            dot(cv, c0[0] + rad * 0.35, c0[1] - rad * 0.35, max(1.5, rad * 0.18), LINE, op)
+
+
+def mk_xf(s, c_out, P0=None):
+    c, _, _ = face_metrics()
+    c_out = np.asarray(c_out, np.float32)
+    return lambda pts: (np.asarray(pts, np.float32) - c) * s + c_out
+
+
+FA = (0.76, (960, 392))                       # 线稿 + 四个标签
+FBX = (0.66, (960, 460))                      # 公式组装时的虚影
+FOOT_C = None
+
+
+def foot_xf_params():
+    c, _, _ = face_metrics()
+    return KQ_S, ((c[0] - KQ_A) * KQ_S, (c[1] - KQ_Y0) * KQ_S)
+
+
+def kq_src(t):
+    s = 2.2 + (t - 171.40)
+    if s > 6.0:
+        s = max(4.4, 6.0 - (t - 175.20) * 0.6)
+    return max(2.2, s)
+
+
+def kq_full(src):
+    fr = clip("kq", src).copy()
+    roi = fr[900:1065, 1540:1920].copy()                                 # 右下角水印抹掉（左上角那个在取景外）
+    m = np.zeros(roi.shape[:2], np.uint8); m[22:122, 38:362] = 255
+    fr[900:1065, 1540:1920] = cv2.inpaint(roi, m, 6, cv2.INPAINT_TELEA)
+    M = np.float32([[KQ_S, 0, -KQ_A * KQ_S], [0, KQ_S, -KQ_Y0 * KQ_S]])
+    img = cv2.warpAffine(fr, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT).astype(np.float32) / 255
+    yy = np.arange(H, dtype=np.float32)
+    k = 1 - np.clip((yy - 840) / 140, 0, 1) ** 1.2
+    img = img * k[:, None, None] + NAVY * (1 - k)[:, None, None]
+    return sharpen(img, 0.35)
+
+
+def kq_xf(pts):
+    return (np.asarray(pts, np.float32) - [KQ_A, KQ_Y0]) * KQ_S
+
+
+# ------------------------------------------------------------------ 文字工具
+@functools.lru_cache(maxsize=64)
+def _w(s, size, font):
+    return fnt(font, size).getlength(s)
+
+
+def chars_h(cv, s, cx, y, size, col, times, op=1.0, font=SERIF_B, glow=0.0, dur=0.24, cols=None):
+    """横排逐字出（淡入 + 上浮）。cx 为整行中心。"""
+    x0 = cx - _w(s, size, font) / 2
+    for i, ch in enumerate(s):
+        q = eo(prog(_T[0], times[i], times[i] + dur))
+        if q <= 0:
+            continue
+        c = cols[i] if cols else col
+        put_text(cv, ch, x0 + _w(s[:i], size, font), y + 16 * (1 - q), size, c, font, op=op * q, glow=glow)
+
+
+def chars_v(cv, s, x, y0, size, col, times, op=1.0, font=SERIF_B, glow=0.0, dur=0.22, cols=None, gapf=1.06):
+    """竖排逐字出。x 为列中心。"""
+    for i, ch in enumerate(s):
+        q = eo(prog(_T[0], times[i], times[i] + dur))
+        if q <= 0:
+            continue
+        c = cols[i] if cols else col
+        put_text(cv, ch, x, y0 + i * size * gapf - 14 * (1 - q), size, c, font, anchor="mt", op=op * q, glow=glow)
+
+
+_T = [0.0]
+
+
+# ------------------------------------------------------------------ 公式：四个标签（A：贴着五官；B：排成一行）
+COLS = [("眼神", "情绪 + 视线", True), ("嘴巴", "情绪 + 微动作", True), ("眉头", None, False), ("呼吸", None, False)]
+ROW_Y, SUB_Y, BR_Y = 500, 590, 690
+ROW_W = [300, 340, 210, 210]
+ROW_GAP = 112
+
+
+def row_x():
+    tot = sum(ROW_W) + ROW_GAP * 3
     x = (W - tot) / 2; xs = []
-    for c in CARDS:
-        xs.append(x); x += c[2] + PLUS_W
+    for w in ROW_W:
+        xs.append(x + w / 2); x += w + ROW_GAP
     return xs
 
 
-@functools.lru_cache(maxsize=8)
-def card_layer(i, lit):
-    title, sub, w, _ = CARDS[i]
-    h = CARD_H
-    m = rr_fill(w, h, 26)
-    P = np.zeros((h, w, 3), np.float32) + np.array([0.105, 0.10, 0.095], np.float32)
-    P = P * m[..., None]; A = m * 0.94
-    ring = r1.rr_ring(w, h, 26, 4 if lit else 3)
-    col = AMBER if lit else GREY_L
-    P = P * (1 - ring[..., None]) + ring[..., None] * col; A = np.maximum(A, ring)
-    lay = L(P.astype(np.float32), A.astype(np.float32))
-    tl, pad = text(title, 100 if lit else 92, tuple(float(c) for c in (AMBER if lit else CREAM)), SERIF, shadow=0)
-    x0 = int(w / 2 - (tl.w - 2 * pad) / 2 - pad); y0 = int(h / 2 - (95 if sub else 62) - pad)
-    _blit(lay, tl, x0, y0)
-    if sub:
-        sl, pd = text(sub, 52, tuple(float(c) for c in CREAM), SANSB, shadow=0)
-        _blit(lay, sl, int(w / 2 - (sl.w - 2 * pd) / 2 - pd), int(h / 2 + 40 - pd))
-    return lay
+def label_anchor(i, P, xf, breath):
+    """A 态：标签中心 + 引线两端。"""
+    paths = lineart(P, breath)
+    if i == 0:
+        p = xf(P[[33]])[0]; return (p[0] - 360, p[1] - 78), p, (p[0] - 215, p[1] - 78)
+    if i == 1:
+        p = xf(P[[61]])[0]; return (p[0] - 380, p[1] + 44), p, (p[0] - 215, p[1] + 44)
+    if i == 2:
+        p = xf(P[[300]])[0]; return (p[0] + 330, p[1] - 40), p, (p[0] + 230, p[1] - 40)
+    sh = xf(paths["sh1"])
+    p = sh[len(sh) // 2]
+    return (p[0] + 330, p[1] - 90), p, (p[0] + 230, p[1] - 90)
 
 
-def _blit(dst, src, x, y):
-    h, w = src.a.shape
-    X0, Y0 = max(0, x), max(0, y); X1, Y1 = min(dst.a.shape[1], x + w), min(dst.a.shape[0], y + h)
-    if X1 <= X0 or Y1 <= Y0:
-        return
-    sp = src.p[Y0 - y:Y1 - y, X0 - x:X1 - x]; sa = src.a[Y0 - y:Y1 - y, X0 - x:X1 - x]
-    dst.p[Y0:Y1, X0:X1] = sp + dst.p[Y0:Y1, X0:X1] * (1 - sa[..., None])
-    dst.a[Y0:Y1, X0:X1] = sa + dst.a[Y0:Y1, X0:X1] * (1 - sa)
+def draw_label(cv, i, cx, cy, size_k, op, sub_op, wipe=1.0, glow=0.0):
+    word, sub, must = COLS[i]
+    size = int(round((112 if must else 96) * size_k))
+    col = AMBER if must else CREAM
+    if wipe >= 1:
+        put_text(cv, word, cx, cy, size, col, SERIF_B, anchor="mm", op=op, glow=glow)
+    else:
+        tw = _w(word, size, SERIF_B)
+        text_wipe(cv, word, cx - tw / 2, cy - size * 0.62, size, col, wipe, SERIF_B, op=op)
+    if sub and sub_op > 0:
+        put_text(cv, sub, cx, cy + size * 0.62 + 8, 52, GREY_L, SANSB, anchor="mt", op=op * sub_op)
 
 
-@functools.lru_cache(maxsize=4)
-def seal_layer(s="必写", size=176, col=tuple(RED)):
-    S = 2
-    im = Image.new("RGBA", (size * S, size * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    c = tuple(int(v * 255) for v in col)
-    d.ellipse((6 * S, 6 * S, (size - 6) * S, (size - 6) * S), outline=c + (235,), width=7 * S)
-    d.ellipse((17 * S, 17 * S, (size - 17) * S, (size - 17) * S), outline=c + (200,), width=2 * S)
-    f = fnt(SERIF, int(size * 0.38) * S)
-    d.text((size * S / 2, size * S / 2), s, font=f, fill=c + (240,), anchor="mm")
-    lay = rgba(im.resize((size, size), Image.LANCZOS))
-    rng = np.random.default_rng(3)                                          # 印泥不均匀
-    n = cv2.GaussianBlur(rng.random((size, size)).astype(np.float32), (0, 0), 1.5)
-    k = np.clip(0.75 + 0.5 * n, 0, 1)
-    return L(lay.p * k[..., None], lay.a * k)
+def breath_at(t):
+    return 7.0 * math.sin((t - T_HUXI) * 2 * math.pi / 1.6) * eo(prog(t, T_HUXI, T_HUXI + 0.4)) if t > T_HUXI else 0.0
 
 
-def formula_group(cv, t, sc=1.0, dy=0.0, op=1.0):
-    xs = card_xs()
-    cxw = W / 2
-    def X(x):
-        return cxw + (x - cxw) * sc
-    def Y(y):
-        return 120 + (y - 120) * sc + dy
-    for i, (title, sub, w, ti) in enumerate(CARDS):
-        q = prog(t, ti, ti + 0.40)
+def formula_part(cv, t):
+    """164.3–171.7：线稿脸 + 公式 + “反向限制”。"""
+    _T[0] = t
+    P = kq_neutral()
+    br = breath_at(t) / 0.70
+    fly = eio(prog(t, *FLY))
+    push = eio(prog(t, *PUSH))
+    # 线稿取景：A → 虚影 → 推近到素材位置
+    sA, cA = FA; sB, cB = FBX; sF, cF = foot_xf_params()
+    s = lerp(sA, sB, fly); c = np.array(cA) * (1 - fly) + np.array(cB) * fly
+    s = lerp(s, sF, push); c = c * (1 - push) + np.array(cF) * push
+    xf = mk_xf(s, c)
+    ghost = lerp(1.0, 0.16, eio(prog(t, FLY[0] - 0.02, FLY[0] + 0.40)))
+    ghost = lerp(ghost, 1.0, eio(prog(t, PUSH[0], PUSH[0] + 0.40)))
+    lit = {"eye": eo(prog(t, 164.62, 164.92)), "lip": eo(prog(t, 164.70, 165.00)), "brow": eo(prog(t, T_MEI - 0.10, T_MEI + 0.22))}
+    if t < FT_IN[1] + 0.02:
+        lit_k = 1 - eio(prog(t, PUSH[0], PUSH[1]))                        # 推近时褪回白线稿，接素材
+        draw_face(cv, P, xf, t, draw=prog(t, *DRAW), op=ghost,
+                  lit={k: v * lit_k for k, v in lit.items()}, breath=br if push < 0.5 else 0.0,
+                  fills=eo(prog(t, DRAW[0] + 0.35, DRAW[1] + 0.15)) * (1 - eio(prog(t, PUSH[0], PUSH[0] + 0.35))),
+                  body_op=1 - eio(prog(t, 171.22, 171.52)), fill_feats=1 - eio(prog(t, PUSH[0], PUSH[0] + 0.30)))
+    # 呼吸：胸口一道起伏的金线
+    hq = eo(prog(t, T_HUXI, T_HUXI + 0.45)) * (1 - eio(prog(t, FLY[0], FLY[0] + 0.3)))
+    if hq > 0:
+        sh = xf(lineart(P, br)["sh0"]); sh2 = xf(lineart(P, br)["sh1"])
+        y0 = (sh[0][1] + sh2[0][1]) / 2 + 52
+        xs_ = np.linspace(sh[len(sh) // 2][0], sh2[len(sh2) // 2][0], 90)
+        ys_ = y0 + 12 * np.sin((xs_ - xs_[0]) / 46 - (t - T_HUXI) * 5.0) * np.sin(np.linspace(0, math.pi, len(xs_)))
+        draw_line(cv, partial(np.stack([xs_, ys_], -1), hq), 3, AMBER, 0.9 * hq, glow=0.45)
+    # 四个标签：A 态出现（引线 + 擦出），B 态飞成一行
+    times = [(164.62, 164.95), (164.74, 165.07), (T_MEI, T_MEI + 0.33), (T_HUXI, T_HUXI + 0.33)]
+    xs = row_x()
+    out_q = eio(prog(t, *FB_OUT))
+    PA = kq_neutral()
+    xfA = mk_xf(*FA)
+    for i in range(4):
+        a0, a1 = times[i]
+        q = prog(t, a0, a1)
         if q <= 0:
             continue
-        e = eback(q, 1.6)
-        lit = i < 2
-        lay = card_layer(i, lit)
-        cx = xs[i] + w / 2; cy = CARD_Y + CARD_H / 2 - 70 * (1 - e)
-        breath = 1 + (0.025 * math.sin((t - T_HUXI) * 2 * math.pi / 1.7) if i == 3 and t > T_HUXI + 0.4 else 0)
-        place_c(cv, lay, X(cx), Y(cy), sc * (1.04 - 0.04 * e) * breath, op * eo(q))
-        if i > 0:
-            put_text(cv, "+", X(xs[i] - PLUS_W / 2), Y(CARD_Y + CARD_H / 2), int(90 * sc) if sc < 0.99 else 90, AMBER, SERIF,
-                     anchor="mm", op=op * eo(q))
-    # 微表情公式：标题 + 下方大括号
-    fq = eio(prog(t, T_GONGSHI - 0.05, T_GONGSHI + 0.55))
-    if fq > 0:
-        if sc > 0.99:
-            text_wipe(cv, "微表情公式", W / 2 - 330, 110 + dy, 132, CREAM, fq, op=op)
-        x0, x1 = xs[0], xs[-1] + CARDS[-1][2]
-        yb = CARD_Y + CARD_H + 40
-        pts = [(x0, yb - 18), (x0, yb), ((x0 + x1) / 2 - 20, yb), ((x0 + x1) / 2, yb + 20), ((x0 + x1) / 2 + 20, yb), (x1, yb), (x1, yb - 18)]
-        pts = [(X(p[0]), Y(p[1])) for p in pts]
-        draw_line(cv, partial(pts, fq), 4, AMBER, op * 0.9, glow=0.3)
-    # 必写：两枚印章
-    for i, tt in enumerate([T_BIXIE, T_BIXIE + 0.16]):
-        o, k = stamp(t, tt, 0.18, 0.45)
+        (lx, ly), fp, le = label_anchor(i, PA, xfA, br)
+        fi = eio(prog(t, FLY[0] + 0.05 * i, FLY[1] + 0.05 * i))
+        # 引线（A 态）
+        lq = eo(q) * (1 - eio(prog(t, FLY[0] - 0.12, FLY[0] + 0.12)))
+        if lq > 0:
+            draw_line(cv, partial([fp, le], lq), 2.2, LINE, 0.75 * lq, glow=0.15)
+            dot(cv, fp[0], fp[1], 5, AMBER, lq)
+        tx = lerp(lx, xs[i], fi); ty = lerp(ly, ROW_Y, fi) - 60 * out_q
+        sk = lerp(0.82, 1.0, fi)
+        must = COLS[i][2]
+        pulse = 0.35 * eo(prog(t, 168.55, 168.75)) * (1 - eo(prog(t, 168.9, 169.3))) if must else 0.0
+        draw_label(cv, i, tx, ty, sk, op=1 - out_q, sub_op=eo(prog(t, a0 + 0.15, a1 + 0.15)),
+                   wipe=eio(prog(t, a0 + 0.12, a1 + 0.12)) if fi <= 0 else 1.0, glow=0.15 + pulse)
+    # 加号
+    for i in range(1, 4):
+        q = eo(prog(t, FLY[1] - 0.10 + 0.06 * i, FLY[1] + 0.14 + 0.06 * i))
+        if q > 0:
+            x = (xs[i - 1] + ROW_W[i - 1] / 2 + xs[i] - ROW_W[i] / 2) / 2
+            put_text(cv, "+", x, ROW_Y - 60 * out_q, 84, GREY_L, SERIF_B, anchor="mm", op=q * (1 - out_q), s_=1.2 - 0.2 * q)
+    # 标题：一个完整的 / 微表情公式
+    if t >= 166.88:
+        q = eio(prog(t, 166.92, 167.30))
+        tw = _w("一个完整的", 52, SANSB)
+        text_wipe(cv, "一个完整的", W / 2 - tw / 2, 198 - 60 * out_q, 52, GREY_L, q, SANSB, op=1 - out_q)
+        chars_h(cv, "微表情公式", W / 2, 262 - 60 * out_q, 124, CREAM, TITLE_T, op=1 - out_q, glow=0.12)
+    # 必写 / 按需：底下两道括线
+    for (i0, i1, tt, lab, col, wdt) in [(0, 1, 168.55, "必写", AMBER, 4), (2, 3, 168.85, "按需", GREY_L, 2.5)]:
+        q = eio(prog(t, tt, tt + 0.32))
+        if q <= 0:
+            continue
+        x0 = xs[i0] - ROW_W[i0] / 2 + 10; x1 = xs[i1] + ROW_W[i1] / 2 - 10; xm = (x0 + x1) / 2
+        y = BR_Y - 60 * out_q
+        pts = [(x0, y - 16), (x0, y), (xm - 22, y), (xm, y + 20), (xm + 22, y), (x1, y), (x1, y - 16)]
+        mid = len(pts) // 2
+        left = partial(pts[:mid + 1][::-1], q)[::-1]; right = partial(pts[mid:], q)
+        o = 1 - out_q
+        draw_line(cv, left, wdt, col, 0.95 * o, glow=0.35 if col is AMBER else 0)
+        draw_line(cv, right, wdt, col, 0.95 * o, glow=0.35 if col is AMBER else 0)
+        oq, k = stamp(t, tt + 0.18, 0.22, 0.25)
+        put_text(cv, lab, xm, y + 34, 60 if col is AMBER else 54, col, SERIF_B if col is AMBER else SANSB, anchor="mt",
+                 op=oq * o, s_=k, glow=0.25 if col is AMBER else 0)
+    # 再补一句 / 反向限制（先在中间，随后挪到右上当标题）
+    if t >= 169.90:
+        o = eo(prog(t, 169.94, 170.24)) * (1 - eo(prog(t, 170.90, 171.15)))
         if o > 0:
-            cx = xs[i] + CARDS[i][2] - 6; cy = CARD_Y - 18
-            place_rot(cv, seal_layer("必写", 176), X(cx), Y(cy), sc * k, -10, op * o)
-    o, k = stamp(t, T_BIXIE + 0.40, 0.22, 0.2)
-    if o > 0:
-        cx = (xs[2] + xs[3] + CARDS[3][2]) / 2
-        pill(cv, "按需补充", X(cx), Y(CARD_Y + CARD_H + 95), lit=False, size=52, op=op * o, sc=k * sc)
+            tw = _w("再补一句", 56, SANSB)
+            text_wipe(cv, "再补一句", W / 2 - tw / 2, 418, 56, GREY_L, eio(prog(t, 169.94, 170.30)), SANSB, op=o)
+        if t < HEAD_MV[0]:
+            chars_h(cv, "反向限制", W / 2, 500, 150, RED, FX_T, glow=0.25)
 
 
-def scene_formula(cv, t):
-    if not (T_JIA - 0.05 <= t < 171.9):
-        return
-    up = eio(prog(t, T_ZUIHAO, T_ZUIHAO + 0.55))
-    out = eio(prog(t, 171.05, 171.45))
-    formula_group(cv, t, sc=lerp(1.0, 0.52, up), dy=lerp(0, -95, up) - 300 * out, op=1 - out)
-    # 反向限制：先在中间砸下来，然后挪到右上当标题
-    o, k = stamp(t, T_FXXZ, 0.22, 0.35)
-    if o > 0 and t < 171.9:
-        mv = eio(prog(t, 171.25, 171.62))
-        x = lerp(W / 2, RULE_X + 260, mv); y = lerp(640, 178, mv)
-        if mv < 1:
-            lay, pad = text("反向限制", 150, tuple(float(c) for c in RED), SERIF, glow=0.3)
-            place_c(cv, lay, x, y, k * lerp(1.0, 0.42, mv), o)
-            if mv < 0.05:
-                pill(cv, "再补一句", W / 2, 520, lit=False, size=52, op=o * (1 - mv * 20))
+HEAD_C = (1690, 92)
 
 
-# =================================================================== ⑦⑧ 171.4–177.6 伪人表情 + 反向限制
-QR_BOX = (60, 110, 1100, 730)
-RULE_X = 1230
-RULES = ["五官扭曲", "下巴成 U 字型", "面部变红"]
-RULE_Y = [330, 480, 630]
-
-
-def qr_src(t):
-    return clamp(t - 167.10, 4.3, 7.0)
-
-
-@functools.lru_cache(maxsize=1)
-def qr_cam():
-    return face_cam("qr", 4.3, 7.0, QR_BOX[2], QR_BOX[3], face_frac=0.78, dy=0.02)
-
-
-@functools.lru_cache(maxsize=1)
-def red_x_icon(size=64):
-    S = 2
-    im = Image.new("RGBA", (size * S, size * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    c = tuple(int(v * 255) for v in RED)
-    d.ellipse((2 * S, 2 * S, (size - 2) * S, (size - 2) * S), fill=c + (235,))
-    w = 6 * S; a, b = size * 0.32 * S, size * 0.68 * S
-    d.line((a, a, b, b), fill=(30, 20, 16, 255), width=w); d.line((a, b, b, a), fill=(30, 20, 16, 255), width=w)
-    return rgba(im.resize((size, size), Image.LANCZOS))
-
-
-def scene_weiren(cv, t):
-    if not (171.45 <= t < T_ZHEXIE + 0.40):
-        return
-    q_in = eo(prog(t, 171.45, 171.85))
-    s = qr_src(t)
-    cam = qr_cam()
-    img = sharpen(cam.img(clip("qr", s)), 0.5)
-    P = T4.at("qr", s)
-    ox, oy = QR_BOX[0] - 200 * (1 - q_in), QR_BOX[1]
-    # 面部变红：脸上一层红
-    rq = eo(prog(t, T_RULE[2], T_RULE[2] + 0.35))
-    gone = eio(prog(t, T_GUIBI, T_GUIBI + 0.40))
+def rules_part(cv, t):
+    """171.3–175.5：素材铺满 + 右侧竖排三条 + 琥珀细线标注。"""
+    _T[0] = t
+    src = kq_src(t)
+    P = T4.at("kq", src)
+    # 右侧压暗，给竖排字留底
+    g = eo(prog(t, FT_IN[0], FT_IN[1])) * (1 - eio(prog(t, *TRI)))
+    if g > 0:
+        xx = np.arange(W, dtype=np.float32)
+        k = np.clip((xx - 1260) / 520, 0, 1) ** 1.3 * 0.80 * g
+        cv *= (1 - k)[None, :, None]
+    # 1 五官扭曲：五官线稿留在脸上，变琥珀色并扭动
+    f_op = 1 - eio(prog(t, 172.45, 172.80))
+    if FT_IN[1] + 0.02 <= t < 172.85:
+        Pn = kq_neutral()
+        m = eio(prog(t, 171.64, 171.95))
+        Pm = Pn * (1 - m) + P * m
+        draw_face(cv, Pm, kq_xf, t, op=f_op, keep=FEATS, amber_feats=eo(prog(t, 171.64, 171.90)),
+                  wob=eo(prog(t, 171.70, 172.0)), fill_feats=False)
+    # 2 下巴成 U 字型：横线扫到下半张脸，沿下唇描出 U
+    if 172.60 <= t < 174.25:
+        o = 1 - eio(prog(t, 173.85, 174.20))
+        lip = kq_xf(P[LIP_OUT])
+        ytop = float(lip[:, 1].min()) - 30
+        sq = eio(prog(t, 172.62, 172.98))
+        yl = lerp(-10, ytop, sq)
+        cv[:max(0, int(yl))] *= 1 - 0.40 * o
+        draw_line(cv, [(0, yl), (W, yl)], 2.5, AMBER, 0.85 * o, glow=0.4)
+        u = kq_xf(P[LIP_LOW])
+        cu = u.mean(0)
+        u = cu + (u - cu) * 1.10 + np.array([0, 16])
+        uq = eio(prog(t, 172.92, 173.40))
+        draw_line(cv, partial(u, uq), 6, AMBER, o, glow=0.55)
+        for end, d in [(u[0], -1), (u[-1], 1)]:                              # 两端虚线往上收
+            dashed(cv, end, end + np.array([d * 10, -70]), eo(prog(t, 173.30, 173.55)), AMBER, 3, op=o * 0.8)
+        put_text(cv, "U", u[-1][0] + 34, u[-1][1] - 40, 84, AMBER, SERIF_B, op=o * eo(prog(t, 173.34, 173.58)), glow=0.3)
+    # 3 面部变红：脸上一层红慢慢烧起来
+    rq = eo(prog(t, R3_T[0], R3_T[0] + 0.5)) * (1 - eio(prog(t, 175.0, 175.35)))
     if rq > 0:
         oval = [10, 338, 297, 332, 284, 251, 389, 356, 454, 323, 361, 288, 397, 365, 379, 378, 400, 377, 152, 148, 176,
                 149, 150, 136, 172, 58, 132, 93, 234, 127, 162, 21, 54, 103, 67, 109]
-        m = np.zeros(img.shape[:2], np.float32)
-        cv2.fillPoly(m, [np.int32(cam.pt(P[oval]) * 8)], 1.0, cv2.LINE_AA, shift=3)
-        m = cv2.GaussianBlur(m, (0, 0), 14)
-        pulse = 0.30 + 0.08 * math.sin((t - T_RULE[2]) * 7)
-        img = img * (1 - m[..., None] * rq * pulse) + RED * m[..., None] * rq * pulse
-    if gone > 0:                                                         # 规避掉：褪成灰
-        g = img.mean(2, keepdims=True)
-        img = img * (1 - gone * 0.8) + g * 0.55 * gone * 0.8
-    panel(cv, img, (ox, oy, QR_BOX[2], QR_BOX[3]), op=q_in * (1 - eio(prog(t, T_ZHEXIE, T_ZHEXIE + 0.3))))
-    po = q_in * (1 - gone)
-    # 五官扭曲：五官描线，带一点扭动
-    q1 = eo(prog(t, T_RULE[0], T_RULE[0] + 0.40))
-    if q1 > 0:
-        dim = 1 - 0.45 * eio(prog(t, T_RULE[1], T_RULE[1] + 0.3))
-        for part in [r2.F.EYE_L, r2.F.EYE_R, r2.F.BROW_L, r2.F.BROW_R, LIP_OUT]:
-            pts = cam.pt(P[part], ox, oy)
-            c = pts.mean(0)
-            wob = np.sin(np.arange(len(pts)) * 1.7 + t * 9)[:, None] * 5
-            pts = c + (pts - c) * 1.18 + wob
-            draw_line(cv, partial(pts, q1), 4, RED, po * dim, glow=0.35)
-    # 下巴成 U 字型：沿下唇到下巴画一个 U
-    q2 = eo(prog(t, T_RULE[1], T_RULE[1] + 0.45))
-    if q2 > 0:
-        dim = 1 - 0.45 * eio(prog(t, T_RULE[2], T_RULE[2] + 0.3))
-        u = cam.pt(P[LIP_LOW], ox, oy)
-        c = u.mean(0)
-        u = c + (u - c) * 1.12 + np.array([0, 22])
-        draw_line(cv, partial(u, q2), 8, RED, po * dim, glow=0.5)
-        put_text(cv, "U", u[-1][0] + 30, u[-1][1] - 30, 90, RED, SERIF, op=po * q2 * dim, glow=0.3)
-    # 伪人：盖章
-    o, k = stamp(t, T_WEIREN, 0.20, 0.45)
-    if o > 0:
-        place_rot(cv, seal_layer("伪人", 230), ox + 170, oy + 160, k, 10, o * (1 - eio(prog(t, T_ZHEXIE, T_ZHEXIE + 0.3))))
-    # 规避掉：一个大叉划过面板
-    xq = eio(prog(t, T_GUIBI, T_GUIBI + 0.35))
-    if xq > 0:
-        x0, y0, x1, y1 = ox + 120, oy + 90, ox + QR_BOX[2] - 120, oy + QR_BOX[3] - 90
-        op_x = 1 - eio(prog(t, T_ZHEXIE, T_ZHEXIE + 0.3))
-        draw_line(cv, partial([(x0, y0), (x1, y1)], clamp(xq * 2)), 14, RED, op_x, glow=0.4)
-        if xq > 0.5:
-            draw_line(cv, partial([(x1, y0), (x0, y1)], clamp(xq * 2 - 1)), 14, RED, op_x, glow=0.4)
-    # 右侧：反向限制清单
-    hq = 1.0 if t >= 171.62 else 0.0
-    op_l = 1 - eio(prog(t, T_ZHEXIE, T_ZHEXIE + 0.3))
+        pts = kq_xf(P[oval])
+        x0, y0 = np.floor(pts.min(0)).astype(int) - 40; x1, y1 = np.ceil(pts.max(0)).astype(int) + 40
+        x0, y0 = max(0, x0), max(0, y0); x1, y1 = min(W, x1), min(H, y1)
+        m = np.zeros((y1 - y0, x1 - x0), np.float32)
+        cv2.fillPoly(m, [np.int32((pts - [x0, y0]) * 8)], 1.0, cv2.LINE_AA, shift=3)
+        m = cv2.GaussianBlur(m, (0, 0), 18)
+        k = (0.34 + 0.06 * math.sin((t - R3_T[0]) * 6)) * rq * m[..., None]
+        reg = cv[y0:y1, x0:x1]
+        cv[y0:y1, x0:x1] = reg * (1 - k) + (reg * np.array([1.25, 0.55, 0.45]) + RED * 0.25) * k
+    # 右侧：标题 + 三列竖排
+    co = 1 - eio(prog(t, TRI[0] - 0.05, TRI[0] + 0.25))
+    if co <= 0:
+        return
+    hq = eio(prog(t, *HEAD_MV))
     if hq > 0:
-        lay, pad = text("反向限制", 150, tuple(float(c) for c in RED), SERIF, glow=0.3)
-        place_c(cv, lay, RULE_X + 260, 178, 0.42 + 0.0 * hq, op_l)
-        draw_line(cv, [(RULE_X, 232), (RULE_X + 560 * hq, 232)], 3, RED, op_l * 0.7)
-    for i, tt in enumerate(T_RULE):
-        o, k = stamp(t, tt, 0.22, 0.25)
-        if o <= 0:
-            continue
-        y = RULE_Y[i]
-        place_c(cv, red_x_icon(), RULE_X + 32, y + 38, k, o * op_l)
-        put_text(cv, RULES[i], RULE_X + 84, y, 64, CREAM, SANSB, op=o * op_l)
+        x = lerp(W / 2, HEAD_C[0], hq); y = lerp(500, HEAD_C[1], hq); sz = 150
+        sk = lerp(1.0, 70 / 150, hq)
+        lay, pad = text("反向限制", sz, tuple(float(c) for c in RED), SERIF_B, glow=0.25)
+        place_c(cv, lay, x, y + (lay.h - 2 * pad) * 0.5 * sk * 0, sk, co if hq >= 1 else 1.0)
+        if hq >= 1:
+            draw_line(cv, [(HEAD_C[0] - 175, HEAD_C[1] + 58), (HEAD_C[0] + 175, HEAD_C[1] + 58)], 2, RED, 0.7 * co)
+    dims = [1 - 0.45 * eo(prog(t, R2_T[0], R2_T[0] + 0.3)), 1 - 0.45 * eo(prog(t, R3_T[0], R3_T[0] + 0.3)), 1.0]
+    for j, (s_, tt, x) in enumerate([("不五官扭曲", R1_T, 1830), ("下巴不成U字型", R2_T, 1712), ("面部不变红", R3_T, 1594)]):
+        cols = [RED if ch == "不" else CREAM for ch in s_]
+        chars_v(cv, s_, x, 182, 78, CREAM, tt, op=co * dims[j], cols=cols)
+
+
+# ------------------------------------------------------------------ 伪人：三联竖条 + 抖动金线 + 暗浪
+STRIP_W = 636
+
+
+@functools.lru_cache(maxsize=4)
+def strip_cam(k):
+    if k == "qr":
+        return face_cam("qr", 4.3, 7.0, STRIP_W, H, face_frac=0.60, dy=0.10)
+    return face_cam("zm", 7.5, 8.6, STRIP_W, H, face_frac=0.60, dy=0.10)
+
+
+def weiren_part(cv, t):
+    _T[0] = t
+    q = prog(t, *TRI)
+    if q <= 0:
+        return
+    # 中间：他的脸往中间挪
+    e = eio(q)
+    shift = int(round((W / 2 - foot_xf_params()[1][0]) * e))
+    if shift:
+        cv[:] = np.roll(cv, shift, axis=1)
+        cv[:, :shift] = cv[:, shift:shift + 1]
+    # 两侧竖条：左边从上滑下，右边从下滑上
+    for side, k, src in [(0, "qr", clamp(4.5 + (t - TRI[0]), 4.3, 7.0)), (1, "zm", clamp(7.6 + (t - TRI[0]) * 0.45, 7.5, 8.6))]:
+        img = sharpen(strip_cam(k).img(clip(k, src)), 0.5)
+        x0 = 0 if side == 0 else W - STRIP_W
+        dy = (-H if side == 0 else H) * (1 - eo(prog(t, TRI[0] + 0.06 * side, TRI[1] + 0.06 * side)))
+        y0 = int(round(dy))
+        a, b = max(0, y0), min(H, y0 + H)
+        if b > a:
+            cv[a:b, x0:x0 + STRIP_W] = img[a - y0:b - y0]
+    for xg in (STRIP_W, W - STRIP_W):                                       # 竖条间的暗缝
+        cv[:, xg - 4:xg + 4] *= 0.15
+    # 抖动金线横穿眼睛
+    lq = eo(prog(t, TRI[1] - 0.05, TRI[1] + 0.35))
+    if lq > 0:
+        xs_ = np.linspace(0, W, 240)
+        y = 300 + 6 * np.sin(xs_ / 23 + t * 31) + 4 * np.sin(xs_ / 7.3 - t * 47) * (0.5 + 0.5 * math.sin(t * 13))
+        draw_line(cv, partial(np.stack([xs_, y], -1), lq), 2.5, AMBER, 0.9, glow=0.5)
+    # 经典的 / 伪人
+    if t >= T_WEIREN - 0.45:
+        g = eo(prog(t, T_WEIREN - 0.3, T_WEIREN))
+        yy = np.arange(H, dtype=np.float32)
+        k = np.clip((yy - 520) / 300, 0, 1) * 0.55 * g
+        cv[:, STRIP_W:W - STRIP_W] *= (1 - k)[:, None, None]
+        put_text(cv, "经典的", W / 2 - 150, 600, 52, GREY_L, SANSB, op=eo(prog(t, 175.34, 175.60)))
+        o, sk = stamp(t, T_WEIREN, 0.24, 0.25)
+        put_text(cv, "伪人", W / 2, 668, 170, CREAM, SERIF_B, anchor="mt", op=o, s_=sk, glow=0.2)
+
+
+def wave_part(cv, t):
+    q = prog(t, *WAVE)
+    if q <= 0:
+        return cv
+    base = lerp(H + 60, -90, eio(q))
+    xs_ = np.arange(W, dtype=np.float32)
+    yw = base + 22 * np.sin(xs_ / 150 + t * 3.0) + 10 * np.sin(xs_ / 61 - t * 5.0)
+    yy = np.arange(H, dtype=np.float32)[:, None]
+    m = np.clip(yy - yw[None, :] + 1, 0, 1)
+    sea = stage_img(t) * 0.8
+    cv = cv * (1 - m[..., None]) + sea * m[..., None]
+    pts = np.stack([xs_[::8], yw[::8]], -1)
+    draw_line(cv, pts, 3, AMBER, 0.9 * (1 - eio(prog(t, WAVE[1] - 0.1, WAVE[1] + 0.1))), glow=0.5)
+    return cv
+
+
+def scene_stage(cv, t):
+    if not (ST_IN[0] <= t < T_ZHEXIE + 0.40):
+        return cv
+    so = eio(prog(t, *ST_IN))
+    if t < FT_IN[1] + 0.02:
+        cv = cv * (1 - so) + stage_img(t) * so
+    if t >= FT_IN[0]:
+        fo = eio(prog(t, *FT_IN))
+        cv = cv * (1 - fo) + kq_full(kq_src(t)) * fo if fo < 1 else kq_full(kq_src(t))
+        cv = np.ascontiguousarray(cv, np.float32)
+    if t < 172.0:
+        formula_part(cv, t)
+    if FT_IN[0] - 0.4 <= t < TRI[1] + 0.1:
+        rules_part(cv, t)
+    weiren_part(cv, t)
+    cv = wave_part(cv, t)
+    return cv
 
 
 # =================================================================== ⑧ 177.46–180.42 SKILL.md 纸张
@@ -987,8 +1322,7 @@ def frame_vo(t):
     scene_cry(cv, t)
     scene_roulette(cv, t)
     scene_mouth(cv, t)
-    scene_formula(cv, t)
-    scene_weiren(cv, t)
+    cv = scene_stage(cv, t)
     cv = scene_paper(cv, t)
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
