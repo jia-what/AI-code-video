@@ -937,32 +937,85 @@ def qm_lm():
     return P
 
 
+_GW, _GH = W // r1.CELL + 1, H // r1.CELL + 1
+_RNG = np.random.default_rng(7)
+_yy = np.linspace(0, 1, _GH, dtype=np.float32)[:, None]
+REWRITE_THR = (0.85 * _yy + 0.15 * _RNG.random((_GH, _GW))).astype(np.float32)   # 字符改写：从上往下一道一道刷下来
+RESOLVE_THR = (0.80 * _yy + 0.20 * _RNG.random((_GH, _GW))).astype(np.float32)   # 拼回彩色：同样从上往下
+
+
+def face_ascii(img, P):
+    """字符画：拉亮对比，脸那一圈亮、背景压暗，让脸一眼能认出来。"""
+    g = img
+    lo, hi = np.percentile(g, 3), np.percentile(g, 99.5)
+    g = np.clip((g - lo) / max(1e-3, hi - lo), 0, 1)
+    if P is not None:
+        c = P[[10, 152]].mean(0); fw = np.hypot(*(P[454] - P[234])) * 0.85; fh = np.hypot(*(P[152] - P[10])) * 0.9
+        yy, xx = np.mgrid[0:H:8, 0:W:8].astype(np.float32)
+        e = np.exp(-(((xx - c[0]) / fw) ** 2 + ((yy - c[1]) / fh) ** 2) ** 2)
+        wgt = cv2.resize(0.38 + 0.62 * e, (W, H))[..., None]
+        g = g * wgt
+    return r1.ascii_img(g)
+
+
+def _cells(m):
+    return cv2.resize(m, (_GW * r1.CELL, _GH * r1.CELL), interpolation=cv2.INTER_NEAREST)[:H, :W]
+
+
+def _scramble(t):
+    """乱码字符（每 2 帧换一次）。"""
+    k = int(t * 30)
+    g = np.random.default_rng(1000 + k).random((_GH, _GW)).astype(np.float32) * 0.9 + 0.1
+    return r1.ascii_img(np.repeat(_cells(g)[..., None], 3, 2))
+
+
+REW = (3.60, 3.86)     # 字符改写：陈桂林 → 轻蔑
+RES = (3.84, 4.05)     # 字符拼回彩色画面
+
+
 def scene_line(t):
-    """原片台词（1 倍速，和插入的原声同一起点）→ 扫成网格 → 网格变形、对准下一镜“轻蔑”的脸 → 显出下一镜。"""
+    """原片台词（1 倍速，和插入的原声同一起点）→ 扫描线把他扫成字符画 → 字符逐格乱码、改写成下一镜“轻蔑”的脸 → 逐格拼回彩色，接下一镜。"""
     src = t - INS_AT
-    film = cd_frame(min(src, INS_LEN - 1 / 60))
+    s_ = min(src, INS_LEN - 1 / 60)
+    film = cd_frame(s_)
     if t < SCAN_B[0]:
         return film
-    B = bg(t + 20.0)
+    nxt = base(old_t(max(QM_IN, t - INS_LEN)))
+    # 陈桂林往下一镜的脸的位置靠（字符网格不动，脸在网格里挪过去）
+    Pf, Pq = cd_lm(s_), qm_lm()
+    q = eio(prog(t, REW[0] - 0.02, REW[0] + 0.16))
+    if Pf is not None and q > 0:
+        M = sim(face_geo(Pf), geo_lerp(face_geo(Pf), face_geo(Pq), q))
+        film_a = cv2.warpAffine(film, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    else:
+        film_a = film
+    PA = None if Pf is None else (Pf if q <= 0 else (np.c_[Pf, np.ones(len(Pf))] @ M.T).astype(np.float32))
+    A = face_ascii(film_a, PA)
+    cv = A
     xx = np.arange(W, dtype=np.float32)
-    sx = lerp(-80, W + 300, eio(prog(t, *SCAN_B)))                  # 扫到底，右边不留原片
-    mix = np.clip((sx - xx) / 220, 0, 1)
-    keep = 0.22 * (1 - eio(prog(t, SCAN_B[1] - 0.10, MORPH_B[1] - 0.05)))
-    dark = B * (1 - keep) + film * keep
-    cv = film * (1 - mix[None, :, None]) + dark * mix[None, :, None]
-    Pf = cd_lm(min(src, INS_LEN - 1 / 60))
-    Pq = qm_lm()
-    mq = eio(prog(t, *MORPH_B))
-    P = Pf if Pf is not None else Pq
-    P = P * (1 - mq) + Pq * mq
-    qm_in = eio(prog(t, MORPH_B[1] - 0.12, QM_N))                    # 下一镜从网格下面显形（和接下来那一帧完全一样）
-    if qm_in > 0:
-        cv = cv * (1 - qm_in) + base(old_t(max(QM_IN, t - INS_LEN))) * qm_in
-    mo = 1 - eio(prog(t, MORPH_B[1], QM_N + 0.06))
-    draw_mesh(cv, P, mo, xmax=sx if t < SCAN_B[1] else None)
-    if -40 < sx < W + 40 and t < SCAN_B[1] + 0.05:
+    if t < SCAN_B[1] + 0.02:                                          # 扫描：线左边变字符画
+        sx = lerp(-80, W + 300, eio(prog(t, *SCAN_B)))
+        mix = _cells(np.clip((sx - (np.arange(_GW) * r1.CELL)) / 140, 0, 1).astype(np.float32)[None, :].repeat(_GH, 0))
+        cv = film * (1 - mix[..., None]) + A * mix[..., None]
         band = np.exp(-((xx - sx) / 7) ** 2)[None, :, None] * 0.9 + np.exp(-((xx - sx) / 60) ** 2)[None, :, None] * 0.18
-        cv += band * AMBER * (1 - cv)
+        return np.clip(cv + band * AMBER * (1 - cv), 0, 1)
+    # 改写：每格在自己的时刻先乱码 2~4 帧，再变成下一镜的字符
+    p = prog(t, *REW) * 1.12
+    st = np.clip((p - REWRITE_THR) / 0.12, 0, 1)
+    if True:
+        B = face_ascii(nxt, qm_lm())
+        scr = (st > 0) & (st < 1)
+        cs, cb = _cells(scr.astype(np.float32)), _cells((st >= 1).astype(np.float32))
+        X = _scramble(t) if scr.any() else A
+        cv = A * (1 - cs - cb)[..., None] + X * cs[..., None] + B * cb[..., None]
+    # 拼回彩色：每格亮一下再变成画面
+    r = prog(t, *RES) * 1.25
+    if r > 0:
+        sr = np.clip((r - RESOLVE_THR) / 0.25, 0, 1)
+        flash = _cells((np.clip(1 - np.abs(sr - 0.12) / 0.12, 0, 1) * (sr < 1)).astype(np.float32)) * 0.6
+        sc = _cells((1 - (1 - sr) ** 3).astype(np.float32))
+        cv = cv * (1 - sc[..., None]) + nxt * sc[..., None]
+        cv = cv + flash[..., None] * AMBER * 0.5 * (1 - cv)
     return np.clip(cv, 0, 1)
 
 
