@@ -682,22 +682,204 @@ def frame(tn):
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
-WAV3 = os.path.join(SEG, "检查", "开头底片_删惊恐.wav")
+WAV3 = os.path.join(SEG, "检查", "开头底片_第4版.wav")
+
+
+# ------------------------------------------------------------------ 第4版：新开场（方案 A）
+# 口播 0–2.06“我把陈桂林影帝的演技练成了skill” → 2.28 插入原片“时间差不多咯”（画面+原声同一起点、1 倍速）→ 接原来的“轻蔑”。
+#   0.00–1.30  胶片条：原片里他的几个表情从右往左滑过
+#   1.30–1.62  “练成”：扫描线把胶片编译成琥珀字符画
+#   1.52–1.80  字符胶片往中间收拢
+#   1.78       “skill”：SKILL 大字砸下 → 字里透出原片第一帧 → 镜头穿过字母 I，2.26 原片铺满（停在第一帧）
+#   2.28–3.88  原片连声带画一起播（台词 0.05–1.0 秒，口型对齐）
+#   3.30–4.05  台词说完：扫描线把他扫成人脸网格 → 网格变形成“轻蔑”的脸 → 复刻片显形，接原来的画面
+INS_AT, INS_LEN = 2.28, 1.60                  # 新时间轴：插入点、插入长度（= 原片 0–1.60 秒）
+QM_N = QM_IN + INS_LEN                        # “轻蔑”在新时间轴的入点 4.05
+NFR4 = NFR + int(round(INS_LEN * 60))
+STRIP_SRC = [3.0, 2.0, 6.5, 12.1, 8.6, 13.0, 14.0]
+FW, FH, FGAP = 448, 252, 28
+T_LIAN, T_SK = 1.30, 1.78
+I_FILL, I_ZOOM = (1.92, 2.04), (2.04, 2.26)
+SCAN_B, MORPH_B = (3.30, 3.62), (3.60, 3.95)
+
+
+@functools.lru_cache(maxsize=1)
+def cd_reader():
+    return Reader(r2.P_CD, W, H, r2.CD_PRE)
+
+
+@functools.lru_cache(maxsize=16)
+def cd_still(src):
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{src:.4f}", "-i", r2.P_CD, "-vf",
+                          r2.CD_PRE + f",scale={W}:{H}:flags=lanczos", "-frames:v", "1", "-f", "rawvideo",
+                          "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    return np.frombuffer(raw, np.uint8).reshape(H, W, 3).astype(np.float32) / 255
+
+
+def cd_frame(src):
+    if src <= 0:
+        return cd_still(0.0)
+    return f32(cd_reader().get(src))
+
+
+@functools.lru_cache(maxsize=1)
+def strip_layer():
+    """整条胶片（含片孔）、每格放一张原片表情。返回 (彩色, 字符画, alpha)。"""
+    n = len(STRIP_SRC)
+    mh = 46
+    w, h = n * (FW + FGAP) + FGAP, FH + 2 * mh
+    col = np.zeros((h, w, 3), np.float32) + np.array([0.06, 0.055, 0.05], np.float32)
+    asc = col.copy()
+    for k, src in enumerate(STRIP_SRC):
+        img = cv2.resize(cd_still(src), (FW, FH), interpolation=cv2.INTER_AREA)
+        x = FGAP + k * (FW + FGAP)
+        col[mh:mh + FH, x:x + FW] = img
+        asc[mh:mh + FH, x:x + FW] = r1.ascii_img(img)
+    a = np.ones((h, w), np.float32)
+    hole = rr_fill(22, 15, 4)
+    for x in range(14, w - 30, 44):                                 # 片孔
+        for y in (15, h - 30):
+            a[y:y + 15, x:x + 22] *= 1 - hole
+    return col, asc, a
+
+
+def scene_intro(t):
+    cv = bg(t + 20.0)
+    col, asc, a = strip_layer()
+    h, w = a.shape
+    # 胶片匀速左移；“练成”扫描线左→右把它编译成字符
+    x0 = -60 - 260 * t
+    y0 = 520 - h / 2
+    sc = prog(t, T_LIAN, T_LIAN + 0.32)
+    sx = lerp(-60, W + 60, eio(sc))                                  # 屏幕坐标
+    img = col.copy()
+    g = eio(prog(t, 1.52, T_SK + 0.04))
+    if g > 0:
+        img = asc.copy()
+    elif sc > 0:
+        cx = int(clamp(sx - x0, 0, w))
+        img[:, :cx] = asc[:, :cx]
+    # 收拢：往中间压扁、变亮、淡掉
+    op = eo(prog(t, 0.0, 0.18)) * (1 - g ** 3)
+    if op > 0.003:
+        sxk, syk = lerp(1.0, 0.04, g), lerp(1.0, 0.25, g)
+        lay = L(img * a[..., None], a)
+        # 以屏幕中心为缩放中心
+        X = 960 + (x0 - 960) * sxk; Y = 520 + (y0 - 520) * syk
+        lw, lh = max(2, int(w * sxk)), max(2, int(h * syk))
+        p = cv2.resize(lay.p, (lw, lh), interpolation=cv2.INTER_AREA)
+        al = cv2.resize(lay.a, (lw, lh), interpolation=cv2.INTER_AREA)
+        if g > 0:
+            p = p + AMBER * al[..., None] * 0.6 * g
+            k = int(1 + 40 * g) | 1
+            p = cv2.blur(p, (k, 1)); al = cv2.blur(al, (k, 1))
+        place(cv, L(np.clip(p, 0, 1), al), X, Y, op=op)
+    if 0 < sc < 1:                                                    # 扫描线本体
+        xx = np.arange(W, dtype=np.float32)
+        band = np.exp(-((xx - sx) / 7) ** 2)[None, :, None] * 0.9 + np.exp(-((xx - sx) / 60) ** 2)[None, :, None] * 0.18
+        yy = np.arange(H, dtype=np.float32)
+        vm = ((yy > y0 - 30) & (yy < y0 + h + 30)).astype(np.float32)[:, None, None]
+        cv = cv + band * vm * AMBER * (1 - cv)
+    if g > 0:                                                         # 收拢时中间一团光
+        r = cv2.GaussianBlur(np.zeros((H, W), np.float32), (1, 1), 0)
+        yy, xx = np.mgrid[0:H:4, 0:W:4].astype(np.float32)
+        gl = np.exp(-(((xx - 960) / (300 * (1 - 0.5 * g))) ** 2 + ((yy - 520) / (90 + 40 * g)) ** 2)) * 0.9 * g * (1 - eio(prog(t, T_SK, T_SK + 0.25)))
+        gl = cv2.resize(gl, (W, H))[..., None]
+        cv = cv + gl * AMBER * (1 - cv)
+    if t < T_SK:
+        return cv
+    # SKILL：砸下 → 字里透出原片第一帧 → 穿过字母 I
+    m0, pI = skill_mask()
+    o, k = stamp(t, T_SK, 0.20, 0.30)
+    zq = prog(t, *I_ZOOM)
+    zs = math.exp(math.log(60.0) * zq ** 2.2)
+    s_ = k * zs
+    M = np.float32([[s_, 0, pI[0] * (1 - s_)], [0, s_, pI[1] * (1 - s_)]])
+    m = cv2.warpAffine(m0, M, (W, H), flags=cv2.INTER_LINEAR) * o
+    f = eio(prog(t, *I_FILL))
+    fill = AMBER * (1 - f) + cd_still(0.0) * f
+    if f < 1:
+        fill = fill + (1 - f) * 0.10 * np.linspace(1, -0.4, H, dtype=np.float32)[:, None, None]
+    glow = cv2.GaussianBlur(m, (0, 0), 14) * (0.55 * (1 - zq))
+    cv = cv + (AMBER * glow[..., None]) * (1 - cv)
+    cv = cv * (1 - m[..., None]) + fill * m[..., None]
+    if f > 0:
+        edge = np.clip(cv2.GaussianBlur(m, (0, 0), 1.6) - cv2.erode(m, np.ones((7, 7), np.uint8)), 0, 1) * (1 - zq)
+        cv = cv * (1 - edge[..., None]) + AMBER * edge[..., None]
+    if t >= I_ZOOM[1]:
+        return cd_still(0.0).copy()
+    return np.clip(cv, 0, 1)
+
+
+def cd_lm(src):
+    P = F.at("cd", src)
+    return None if P is None else np.asarray(P, np.float32)
+
+
+def scene_line(t):
+    """原片台词（1 倍速，和插入的原声同一起点）→ 扫成网格 → 网格变成“轻蔑”的脸。"""
+    src = t - INS_AT
+    film = cd_frame(min(src, INS_LEN - 1 / 60))
+    if t < SCAN_B[0]:
+        return film
+    B = bg(t + 20.0)
+    xx = np.arange(W, dtype=np.float32)
+    sx = lerp(-80, W + 80, eio(prog(t, *SCAN_B)))
+    mix = np.clip((sx - xx) / 220, 0, 1)
+    keep = 0.22 * (1 - eio(prog(t, SCAN_B[1] - 0.05, SCAN_B[1] + 0.20)))
+    dark = B * (1 - keep) + film * keep
+    cv = film * (1 - mix[None, :, None]) + dark * mix[None, :, None]
+    Pf = cd_lm(min(src, INS_LEN - 1 / 60))
+    Pq = emo_lm(0, 0.0)
+    mq = eio(prog(t, *MORPH_B))
+    P = Pf if Pf is not None else Pq
+    P = P * (1 - mq) + Pq * mq
+    qm_in = eio(prog(t, MORPH_B[1] - 0.10, QM_N))                    # 复刻片从网格下面显形
+    if qm_in > 0:
+        cv = cv * (1 - qm_in) + f32(clip_frames(0, 0.0, 0.1)[0]) * qm_in
+    mo = 1 - eio(prog(t, MORPH_B[1], QM_N + 0.06))
+    draw_mesh(cv, P, mo, xmax=sx if t < SCAN_B[1] else None)
+    if -40 < sx < W + 40 and t < SCAN_B[1] + 0.05:
+        band = np.exp(-((xx - sx) / 7) ** 2)[None, :, None] * 0.9 + np.exp(-((xx - sx) / 60) ** 2)[None, :, None] * 0.18
+        cv += band * AMBER * (1 - cv)
+    return np.clip(cv, 0, 1)
+
+
+def frame4(N):
+    """第4版时间轴。N ≥ QM_N+0.06 以后 = 第3版画面往后推 1.60 秒。"""
+    if N < INS_AT:
+        cv = scene_intro(N)
+    elif N < QM_N + 0.06:
+        cv = scene_line(N)
+    else:
+        tn = N - INS_LEN
+        if tn < FILM_END_T:
+            cv = base(old_t(tn))
+        else:
+            return frame(tn)
+    return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
 def make_wav():
-    """音频同样剪掉 12.517–16.067，接缝两边各 8 毫秒淡入淡出。"""
+    """底片音频：删掉惊恐 12.517–16.067；在 2.28 插入原片 0–1.60 秒原声。接缝各 8 毫秒淡入淡出。"""
     sr = 44100
-    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", WAV, "-f", "f32le", "-ac", "2", "-ar", str(sr), "-"],
-                         capture_output=True, check=True).stdout
-    a = np.frombuffer(raw, np.float32).reshape(-1, 2)
-    i0, i1 = int(round(DEL0 * sr)), int(round(DEL1 * sr))
+    dec = lambda path, extra=(): np.frombuffer(subprocess.run(
+        ["ffmpeg", "-v", "error", "-i", path, *extra, "-f", "f32le", "-ac", "2", "-ar", str(sr), "-"],
+        capture_output=True, check=True).stdout, np.float32).reshape(-1, 2).copy()
+    a = dec(WAV)
+    cd = dec(r2.P_CD, ("-t", f"{INS_LEN:.4f}"))[:int(round(INS_LEN * sr))]
     n = int(0.008 * sr)
-    A, B = a[:i0].copy(), a[i1:].copy()
-    A[-n:] *= np.linspace(1, 0, n, dtype=np.float32)[:, None]
-    B[:n] *= np.linspace(0, 1, n, dtype=np.float32)[:, None]
+    def fade(x, i=True, o=True):
+        x = x.copy()
+        if i: x[:n] *= np.linspace(0, 1, n, dtype=np.float32)[:, None]
+        if o: x[-n:] *= np.linspace(1, 0, n, dtype=np.float32)[:, None]
+        return x
+    i0, i1 = int(round(DEL0 * sr)), int(round(DEL1 * sr))
+    a = np.vstack([fade(a[:i0], i=False), fade(a[i1:], o=False)])
+    k = int(round(INS_AT * sr))
+    out = np.vstack([fade(a[:k], i=False), fade(cd, o=False), fade(a[k:], o=False)])
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ac", "2", "-ar", str(sr), "-i", "-",
-                    "-c:a", "pcm_s16le", WAV3], input=np.vstack([A, B]).tobytes(), check=True)
+                    "-c:a", "pcm_s16le", WAV3], input=out.tobytes(), check=True)
     return WAV3
 
 
@@ -706,22 +888,22 @@ def render_range(f0, f1, out):
                             "-r", str(FPS), "-i", "-", "-c:v", "libx264", "-preset", "medium", "-crf", "15",
                             "-pix_fmt", "yuv420p", out], stdin=subprocess.PIPE)
     for k in range(f0, f1):
-        enc.stdin.write(frame(k / FPS).tobytes())
+        enc.stdin.write(frame4(k / FPS).tobytes())
     enc.stdin.close(); enc.wait()
 
 
 def main():
     from PIL import Image
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "开头_第3版"
+    name = "开头_第4版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
-            Image.fromarray(frame(t)).save(os.path.join(chk, f"still_{t:06.2f}.png"))
+            Image.fromarray(frame4(t)).save(os.path.join(chk, f"still_{t:06.2f}.png"))
         return
     if "--chunk" in sys.argv:
         i, n = int(sys.argv[-2]), int(sys.argv[-1])
-        render_range(NFR * i // n, NFR * (i + 1) // n, os.path.join(chk, f"chunk_{i}.mp4"))
+        render_range(NFR4 * i // n, NFR4 * (i + 1) // n, os.path.join(chk, f"chunk_{i}.mp4"))
         return
     n = 4
     procs = [subprocess.Popen([sys.executable, __file__, "--chunk", str(i), str(n)], stderr=subprocess.DEVNULL)
