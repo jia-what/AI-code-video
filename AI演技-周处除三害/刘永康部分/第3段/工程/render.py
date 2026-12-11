@@ -135,29 +135,11 @@ FORM_ROW_Y = DOC[1] + 150 + 30 + 70 * 7 + 26                  # 公式那一行�
 
 
 def beat_doc(cv, t):
+    """84.60–87.35：接第2段的 AI 小角色和“前两步”卡片：第 3 步长出来（空着的提示词框），“怎么写”头顶冒问号，
+    推进到空框，纸铺满画面，接第二招 PV。画法都在第2段 bot_scene()。"""
     if t >= 87.35:
         return cv
-    img = doc_img(t)
-    z = eio(prog(t, 86.95, 87.35))                              # 推进到公式那行，纸铺满画面
-    if z <= 0:
-        draw_panel(cv, img, DOC[0], DOC[1], r=16, border=0.0, op=1.0)
-        o = 1 - eio(prog(t, 84.65, 85.05))
-        if o > 0:
-            put_text(cv, "前两步", 1640, 160, 120, tuple(AMBER), SERIF, vertical=True, op=o, glow=0.3)
-        qo = eo(prog(t, T_ZENME, T_ZENME + 0.3))
-        if qo > 0:
-            put_text(cv, "？", 1740, 470, 260, tuple(AMBER), SERIF, anchor="mm", op=qo,
-                     s_=lerp(1.5, 1.0, eback(prog(t, T_ZENME, T_ZENME + 0.3), 1.6)), glow=0.3)
-        return cv
-    s = lerp(1.0, 3.2, z)
-    ax, ay = DOC[0] + 420, FORM_ROW_Y                           # 锚点：公式那一行
-    sx, sy = lerp(ax, 960, z), lerp(ay, 540, z)
-    out = cv.copy()
-    sm = cv2.resize(img, (int(DOC[2] * s), int(DOC[3] * s)), interpolation=cv2.INTER_LINEAR)
-    m = rr_fill(sm.shape[1], sm.shape[0], int(16 * s))
-    place(out, L(sm * m[..., None], m), sx - (ax - DOC[0]) * s, sy - (ay - DOC[1]) * s)
-    pf = eio(prog(t, 87.10, 87.35))                              # 化成纸色
-    return out * (1 - pf) + PAPER_IMG * pf
+    return r2.bot_scene(cv, t)
 
 
 # ------------------------------------------------------------------ 87.6–94.0：第二招 PV 标题 + 公式

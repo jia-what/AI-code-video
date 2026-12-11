@@ -87,7 +87,30 @@ def load():
             build()
         z = np.load(CACHE)
         _LM = {"cd": (z["cd"], 60.0), "qm": (z["qm"], 24.0)}
+        if not os.path.exists(CACHE_DJ):
+            dj = _detect(P_DJ, "null", 1920, 1080)
+            np.savez_compressed(CACHE_DJ, dj=dj)
+        _LM["dj"] = (_stab(np.load(CACHE_DJ)["dj"], 60.0), 60.0)
     return _LM
+
+
+CACHE_DJ = os.path.join(SEG, "检查", "landmarks_dj.npz")
+P_DJ = os.path.join(SRC, "演员动机.mp4")
+
+
+def _stab(pts, fps, s_rigid=0.06, s_shape=0.14):
+    """补齐无脸帧后：整体位置/大小轻平滑，五官形状重平滑（标注框不抖）。"""
+    pts = pts.copy(); ok = ~np.isnan(pts[:, 0, 0]); idx = np.nonzero(ok)[0]
+    for i in range(len(pts)):
+        if not ok[i]:
+            pts[i] = pts[idx[np.argmin(np.abs(idx - i))]]
+    c = pts.mean(1); sc = np.sqrt(((pts - c[:, None]) ** 2).sum(2).mean(1)); sh = (pts - c[:, None]) / sc[:, None, None]
+
+    def g(x, sig):
+        r = max(1, int(sig * fps * 3)); k = np.exp(-0.5 * (np.arange(-r, r + 1) / (sig * fps)) ** 2); k /= k.sum()
+        xp = np.concatenate([np.repeat(x[:1], r, 0), x, np.repeat(x[-1:], r, 0)], 0)
+        return np.apply_along_axis(lambda v: np.convolve(v, k, "valid"), 0, xp.reshape(len(xp), -1)).reshape(x.shape)
+    return (g(c, s_rigid)[:, None] + g(sc, s_rigid)[:, None, None] * g(sh, s_shape)).astype(np.float32)
 
 
 def at(clip, src):

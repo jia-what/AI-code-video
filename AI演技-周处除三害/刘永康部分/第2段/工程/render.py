@@ -73,6 +73,7 @@ def RR(name):
             "cd": (P_CD, W, H, CD_PRE),
             "qm": (P_QM, 1280, 720, ""),
             "cry": (P_CRY, 1190, 832, CRY_PRE),
+            "dj": (os.path.join(SRC, "演员动机.mp4"), W, H, ""),
         }[name])
     return RD[name]
 
@@ -959,326 +960,523 @@ def beat_chat1(cv, t):
             put_text(cv, "拉满", gx + 362, gy + 84, 100, tuple(RED), SERIF, op=op * o, s_=k_)
 
 
-# ------------------------------------------------------------------ 69.38–81.82：问号 → 剧本被“丢”给 AI → 三段流水线
-CARD_C, CARD_S, CARD_A = (1300.0, 470.0), 0.36, -6.0          # 剧本缩成小卡片后浮在窗口里
-CHIP_W, CHIP_H = 300, 92
+# ------------------------------------------------------------------ 69.38–87.35：演员动机原片 → AI 小角色（剧本丢给它、吃透、推导、设计表演）→ 前两步卡片
+# 87.35 之前的部分（“那理解完动机，表演提示词到底怎么写？”）由第3段调用 bot_scene() 接着画。
+import bot as B
+
+P_DJ = os.path.join(SRC, "演员动机.mp4")
+DJ_IN = 69.40                                   # 口播 69.40 = 演员动机 0.00，1 倍速
+T_YANYUAN, T_DONGJI2 = 70.40, 71.92
+DJ_OUT = 72.20                                  # 原片收走
+T_JUMP, T_LAND = 72.52, 73.02                   # 小角色跳出来（“可以交给…”）
+HX, BOT_GY, BK = 1430.0, 850.0, 0.6                 # 小角色位置（两脚中点）、地面、缩放
+THROWS = [("剧本", 74.92, 75.40, False), ("片段", 75.72, 76.16, False), ("一整集", 76.36, 76.80, True)]
+T_TOSS = 77.95                                  # 把头顶一摞卡片抛起来
+T_EAT = [78.30, 78.58, 78.86]                   # 三张卡依次飞进嘴里
+EAT_DUR = 0.26
+T_CHAIN = [79.90, 80.18, 80.46]
+THOUGHT = [("报仇", (1110, 420)), ("洗脑", (1330, 318)), ("审判", (1555, 216))]
+T_CARD = 81.86                                  # 前两步卡片
+T_TISHI3 = 85.77                                # 第 3 步那一格长出来（第3段）
+T_ZENME3 = 86.71
+T_ZOOM = 86.95                                  # 推进到空着的提示词框 → 纸色 → 第二招 PV
+LIST_X, LIST_Y, LIST_SZ = 150, [300, 430, 560], 76
+LIST = [("①", "吃透剧情"), ("②", "推导心理过程"), ("③", "设计表演")]
+
+CW, CX0, CY0 = 980, 110, 100                    # SKILL 卡片
+CH2, CH3 = 590, 780                             # 两步 / 三步时的高度
+CARD_PAPER = I.PAPER.astype(np.float32)
+ROWS = [  # (卡片内 y, 字, 字号, 字体, 颜色)
+    (36, "专业演员级演技 SKILL.md", 62, SERIF, (40, 34, 28)),
+    (160, "第 1 步：读剧本", 58, SANSB, (156, 96, 34)),
+    (236, "人物、处境、关系、冲突", 52, SANS, (70, 62, 54)),
+    (330, "第 2 步：推导心理过程", 58, SANSB, (156, 96, 34)),
+    (406, "他为什么有这种情绪？", 52, SANS, (70, 62, 54)),
+    (472, "下一秒又意识到什么？", 52, SANS, (70, 62, 54)),
+    (606, "第 3 步：设计表演", 58, SANSB, (156, 96, 34)),
+]
+HL = [(148, 300), (318, 536)]                   # 前两步的高亮带（卡片内 y0, y1）
+INBOX = (60, 682, CW - 120, 74)                 # 第 3 步下面空着的提示词框（卡片内 x, y, w, h）
+ZOOM_A = (CX0 + INBOX[0] + 300, CY0 + INBOX[1] + INBOX[3] / 2)
 
 
-DZ = (300, 250, 1180, 400)                 # 拖放区（窗口坐标 x, y, w, h）
-CHIP_BIG = 1.6
+def dj_frame(t):
+    return f32(RR("dj").get(max(0.0, t - DJ_IN)))
 
 
-def chip_xy(i):
-    """拖放区里第 i 个附件（放大 1.6 倍时）的左上角（窗口坐标）。"""
-    tot = 2 * CHIP_W * CHIP_BIG + 70
-    return DZ[0] + (DZ[2] - tot) / 2 + i * (CHIP_W * CHIP_BIG + 70), DZ[1] + DZ[3] / 2 - CHIP_H * CHIP_BIG / 2
+def bez(p0, p1, p2, n=48):
+    u = np.linspace(0, 1, n)[:, None]
+    p0, p1, p2 = (np.asarray(p, np.float32) for p in (p0, p1, p2))
+    return ((1 - u) ** 2 * p0 + 2 * (1 - u) * u * p1 + u ** 2 * p2).astype(np.float32)
 
 
-@functools.lru_cache(maxsize=2)
-def dropzone_layer(lit):
-    w, h = DZ[2], DZ[3]; S = 2
-    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 30 * S, fill=(240, 168, 72, 22 if lit else 10))
-    col = (240, 168, 72, 255) if lit else (120, 114, 106, 255)
-    per = 2 * (w + h); n = int(per / 34)
-    for k in range(n):                                            # 虚线边框
-        for (a0, a1) in [(k / n, (k + 0.55) / n)]:
-            pts = []
-            for u in np.linspace(a0, a1, 6):
-                s_ = u * per
-                if s_ < w: pts.append((s_, 0))
-                elif s_ < w + h: pts.append((w, s_ - w))
-                elif s_ < 2 * w + h: pts.append((w - (s_ - w - h), h))
-                else: pts.append((0, h - (s_ - 2 * w - h)))
-            d.line([(x * S, y * S) for x, y in pts], fill=col, width=3 * S)
-    return rgba(im.resize((w, h), Image.LANCZOS))
+def dashed_path(cv, pts, q, col, w=4, op=1.0, dash=20, gap=13, glow=0.25):
+    pts = partial(pts, q)
+    if len(pts) < 2:
+        return
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1); cum = np.concatenate([[0], np.cumsum(seg)])
+    s = 0.0
+    while s < cum[-1]:
+        a, b = s, min(cum[-1], s + dash)
+        u = np.linspace(a, b, 6)
+        xs = np.interp(u, cum, pts[:, 0]); ys = np.interp(u, cum, pts[:, 1])
+        draw_line(cv, np.stack([xs, ys], 1), w, col, op, glow=glow)
+        s += dash + gap
 
 
+@functools.lru_cache(maxsize=1)
+def left_shade():
+    x = np.arange(W, dtype=np.float32); a = np.clip(1 - x / 980, 0, 1) ** 1.4 * 0.66
+    A = np.repeat(a[None, :], H, 0).astype(np.float32)
+    return L(np.zeros((H, W, 3), np.float32), A)
+
+
+def beat_motive(cv, t):
+    """69.38–72.66：演员动机原片（1 倍速）。“演员”框住脸 = 演技；“哪想得出来”从头顶拉出虚线 → “动机？”。"""
+    if t < 69.38 or t >= 72.66:
+        return cv
+    fr = dj_frame(t)
+    s = 1.0 + 0.05 * eio(prog(t, 69.4, 72.3))
+    M = np.float32([[s, 0, 960 * (1 - s)], [0, s, 540 * (1 - s)]])
+    fr = cv2.warpAffine(fr, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+    lp = F.at("dj", max(0.0, t - DJ_IN))
+    so = eo(prog(t, T_YANYUAN - 0.1, T_YANYUAN + 0.3))
+    if so > 0:
+        place(fr, left_shade(), 0, 0, op=so)
+    if lp is not None:
+        P = (lp - [960, 540]) * s + [960, 540]
+        x0, y0 = P.min(0); x1, y1 = P.max(0)
+        box = (x0 - 34, y0 - 46, x1 + 34, y1 + 24)
+        bp = prog(t, T_YANYUAN, T_YANYUAN + 0.3)
+        brk(fr, box, bp, AMBER, 64, 5, 1.0, glow=0.35)
+        lo, k = stamp(t, T_YANYUAN + 0.12, 0.22, 0.2)
+        if lo > 0:
+            tw = fnt(SANSB, 72).getlength("演技")
+            put_text(fr, "演技", box[0] - 30 - tw, box[3] - 96, 72, tuple(AMBER), SANSB, op=lo, s_=k)
+        # 动机：从头顶拉出虚线
+        top = P[10] + [0, -40]
+        end = np.array([450.0, 350.0])
+        path = bez(top, (top[0] - 150, top[1] - 230), end)
+        dq = eio(prog(t, T_NAXIANG, T_NAXIANG + 0.45))
+        if dq > 0:
+            dashed_path(fr, path, dq, CREAM, 4, 0.9)
+        mo, k = stamp(t, T_NAXIANG + 0.30, 0.24, 0.16)
+        if mo > 0:
+            put_text(fr, "动机", 150, 196, 128, tuple(CREAM), SERIF, op=mo, s_=k, glow=0.15)
+        qo = prog(t, T_DONGJI2, T_DONGJI2 + 0.26)
+        if qo > 0:
+            wob = 1 + 0.06 * B.spring(t - T_DONGJI2 - 0.26, 2.4, 3.5)
+            put_text(fr, "？", 520, 262, 176, tuple(AMBER), SERIF, anchor="mm", op=eo(qo),
+                     s_=lerp(1.6, 1.0, eback(qo, 1.6)) * wob, glow=0.3)
+    e = eio(prog(t, 69.40, 69.92)); oi = eo(prog(t, 69.38, 69.64))
+    x = eio(prog(t, DJ_OUT, DJ_OUT + 0.44))
+    if e >= 1 and x <= 0:
+        return fr
+    if x <= 0:
+        r0 = np.array([380, 210, 1160, 653], np.float32); r1_ = np.array([0, 0, W, H], np.float32)
+        rx, ry, rw, rh = r0 + (r1_ - r0) * e
+        rad, op, dim = 26 * (1 - e), oi, 0.0
+    else:
+        sc = 1 - 0.14 * x
+        rw, rh = W * sc, H * sc; rx, ry = (W - rw) / 2 - 300 * x, (H - rh) / 2 + 30 * x
+        rad, op, dim = 26 * x, 1 - x, 0.35 * x
+    iw, ih = max(2, int(round(rw))), max(2, int(round(rh)))
+    img = cv2.resize(fr, (iw, ih), interpolation=cv2.INTER_AREA) * (1 - dim)
+    draw_panel(cv, img, rx, ry, r=int(rad), border=0.0, shadow=0.35 if rad > 1 else 0, op=op)
+    return cv
+
+
+# ---- 卡片
 @functools.lru_cache(maxsize=4)
-def chip_layer(stack):
-    S = 2; w, h = CHIP_W, CHIP_H; pad = 14 if stack else 0
+def throw_card(label, stack):
+    S = 2; w, h = 330, 128; pad = 16 if stack else 0
     im = Image.new("RGBA", ((w + pad) * S, (h + pad) * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    layers = [(14, 0), (7, 7), (0, 14)] if stack else [(0, 0)]
+    layers = [(16, 0), (8, 8), (0, 16)] if stack else [(0, 0)]
     for k, (ox, oy) in enumerate(layers):
-        shade = 236 - 16 * (len(layers) - 1 - k)
-        d.rounded_rectangle((ox * S, oy * S, (ox + w) * S - 1, (oy + h) * S - 1), 14 * S,
-                            fill=(shade, shade - 7, shade - 22, 255), outline=(196, 180, 150, 255), width=2 * S)
+        sh = 243 - 14 * (len(layers) - 1 - k)
+        d.rounded_rectangle((ox * S, oy * S, (ox + w) * S - 1, (oy + h) * S - 1), 16 * S,
+                            fill=(sh, sh - 13, sh - 43, 255), outline=(190, 168, 128, 255), width=2 * S)
     ox, oy = layers[-1]
-    for i in range(3):                                            # 纸页小图标
-        d.line(((ox + 26) * S, (oy + 28 + i * 18) * S, (ox + 26 + (52 if i else 36)) * S, (oy + 28 + i * 18) * S),
-               fill=(160, 140, 112, 255), width=4 * S)
+    for i in range(3):
+        y = (oy + 40 + i * 22) * S
+        d.line(((ox + 28) * S, y, (ox + 28 + (50 if i else 34)) * S, y), fill=(168, 142, 104, 255), width=5 * S)
+    d.text(((ox + 98) * S, (oy + h / 2) * S), label, font=fnt(SANSB, 60 * S), fill=(70, 46, 24, 255), anchor="lm")
     return rgba(im.resize((w + pad, h + pad), Image.LANCZOS))
 
 
-def chip_draw(cv, X, Y, i, stack, label, t_in, t_lab, t, op, send, drop=False):
-    """附件：落在拖放区（放大显示），发送时缩小飞到右上角。都按中心点算位置。"""
-    p = prog(t, t_in, t_in + (0.34 if drop else 0.22))
-    if p <= 0:
+REST = [(-14, -5.0), (20, 6.0), (-6, -3.0)]      # 落在头顶时：相对中线的 x 偏移、角度
+
+
+def card_rest(pose, i, t):
+    """第 i 张卡叠在头顶上的位置（中心）和角度。"""
+    hx, hy = B.head_top(pose, 0)
+    y = hy
+    for j in range(i):
+        y -= throw_card(THROWS[j][0], THROWS[j][3]).h * 0.86
+    lay = throw_card(THROWS[i][0], THROWS[i][3])
+    ang = REST[i][1] - pose.tilt
+    wob = 0.0
+    for j in range(i, 3):                                     # 上面的卡砸下来，下面的也跟着晃
+        wob += (7 if j == i else 3) * B.spring(t - THROWS[j][2], 2.6, 5.0)
+    return hx + REST[i][0] * pose.k / 0.6, y - lay.h * 0.5, ang + wob
+
+
+def float_pos(i, t):
+    base = [(1170, 300), (1440, 214), (1700, 300)][i]
+    return base[0], base[1] + 10 * math.sin((t - T_TOSS) * 4 + i * 1.7), [-8, 4, 10][i] + 3 * math.sin((t - T_TOSS) * 3 + i)
+
+
+def draw_cards(cv, t, pose):
+    for i, (lab, t0, t1, stack) in enumerate(THROWS):
+        if t < t0:
+            continue
+        lay = throw_card(lab, stack)
+        te = T_EAT[i]
+        if t >= te + EAT_DUR:
+            continue
+        rx, ry, ra = card_rest(pose, i, t)
+        sx = sy = 1.0
+        op = 1.0
+        if t < t1:                                            # 飞过来：抛物线 + 转一圈
+            u = prog(t, t0, t1)
+            p0 = np.array([-220.0, 640.0 - 60 * i]); p2 = np.array([rx, ry])
+            p1 = np.array([lerp(p0[0], p2[0], 0.5), min(p0[1], p2[1]) - (330 if not stack else 220)])
+            pos = (1 - u) ** 2 * p0 + 2 * (1 - u) * u * p1 + u ** 2 * p2
+            cx, cy = pos
+            ang = ra + (1 - eo(u)) * (300 + 60 * i)
+            s = lerp(0.85, 1.0, u)
+        elif t < T_TOSS:
+            cx, cy, ang = rx, ry, ra
+            sp = B.spring(t - t1, 3.4, 6.0)                   # 落下时卡片自己也 Q 一下
+            sx, sy = 1 + 0.08 * sp, 1 - 0.14 * sp
+            s = 1.0
+        else:
+            fx, fy, fa = float_pos(i, t)
+            q = eo(prog(t, T_TOSS, T_TOSS + 0.36))
+            cx, cy, ang = lerp(rx, fx, q), lerp(ry, fy, q) - 60 * math.sin(math.pi * q), lerp(ra, fa, q)
+            s = 1.0
+            if t >= te:                                       # 一张张飞进嘴里
+                u = prog(t, te, te + EAT_DUR)
+                m = B.mouth_pt(pose)
+                p0 = np.array([cx, cy]); p1 = np.array([lerp(cx, m[0], 0.5), min(cy, m[1]) - 120])
+                q2 = u ** 1.4
+                pos = (1 - q2) ** 2 * p0 + 2 * (1 - q2) * q2 * p1 + q2 ** 2 * m
+                cx, cy = pos
+                s = lerp(1.0, 0.10, u ** 1.2); ang = ang + 40 * u
+                op = 1 - prog(u, 0.78, 1.0)
+        l2 = scaled(lay, s * sx, s * sy) if (abs(sx - 1) > 1e-3 or abs(sy - 1) > 1e-3 or s < 0.999) else lay
+        sa, _ = shadow_alpha(l2.w, l2.h, 14, 14)
+        if s > 0.5:
+            place_rot(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * 0.35), cx, cy + 10, 1.0, ang, op)
+        place_rot(cv, l2, cx, cy, 1.0, ang, op)
+
+
+# ---- 小角色的表演
+BLINKS = [73.78, 75.98, 79.48, 82.62, 84.95, 86.20]
+
+
+def bump(t, t0, dur):
+    u = (t - t0) / dur
+    return math.sin(math.pi * u) if 0 <= u <= 1 else 0.0
+
+
+def bot_pose(t):
+    p = B.Pose(cx=HX, gy=BOT_GY, k=BK)
+    # 跳出来
+    if t < T_LAND:
+        u = prog(t, T_JUMP, T_LAND)
+        p.lift = -620 + 2540 * u - 1920 * u * u
+        p.sy, p.sx = 1.10, 0.93
+        p.legs = bump(t, T_JUMP, T_LAND - T_JUMP)
+        p.arm_l = p.arm_r = 55 * (1 - u * 0.6)
+        p.tilt = -10 * (1 - u)
+        p.look = (0, -18 * (1 - u))
+        return p
+    sq = 0.0
+    sq += 0.24 * B.spring(t - T_LAND, 2.8, 5.5)
+    p.arm_l = p.arm_r = 22 * eo(1 - prog(t, T_LAND, T_LAND + 0.4))
+    # 待机呼吸
+    sq += 0.012 * math.sin((t - T_LAND) * 2 * math.pi * 0.8)
+    # “AI 呀”：原地一蹦、笑眼
+    hop = bump(t, T_AIYA, 0.34)
+    p.lift += 70 * hop
+    if hop > 0:
+        sq -= 0.06 * hop
+    sq += 0.10 * B.spring(t - T_AIYA - 0.34, 3.0, 6.0)
+    p.happy = 1.0 if T_AIYA - 0.02 <= t < T_AIYA + 0.62 else 0.0
+    # 接卡：卡在飞时抬手、眼睛追着卡；落下时一沉
+    for i, (lab, t0, t1, stack) in enumerate(THROWS):
+        a = eo(prog(t, t0, t0 + 0.2)) * (1 - eio(prog(t, t1, t1 + 0.3)))
+        p.arm_l = max(p.arm_l, 38 * a); p.arm_r = max(p.arm_r, 38 * a)
+        if t0 <= t < t1:
+            u = prog(t, t0, t1)
+            p.look = (lerp(-58, 0, u), lerp(-10, -30, u))
+        sq += (0.24 if stack else 0.12) * B.spring(t - t1, 2.8, 5.0)
+    if THROWS[0][2] <= t < T_TOSS:
+        p.look = (p.look[0], min(p.look[1], -22 * eo(prog(t, THROWS[0][2], THROWS[0][2] + 0.3))))
+    # 抛起来：先蹲后蹦
+    sq += 0.10 * bump(t, T_TOSS - 0.16, 0.16)
+    tos = bump(t, T_TOSS, 0.32)
+    p.lift += 80 * tos
+    if tos > 0:
+        p.arm_l = p.arm_r = 60 * tos
+    sq += 0.12 * B.spring(t - T_TOSS - 0.32, 3.0, 6.0)
+    # 吃：张嘴，一张一口
+    if T_TOSS + 0.2 <= t < T_EAT[-1] + EAT_DUR + 0.5:
+        mo = eo(prog(t, T_TOSS + 0.2, T_EAT[0] + 0.05))
+        for te in T_EAT:
+            mo *= 1 - 0.85 * bump(t, te + EAT_DUR - 0.04, 0.16)
+        mo *= 1 - eio(prog(t, T_EAT[-1] + EAT_DUR - 0.02, T_EAT[-1] + EAT_DUR + 0.10))
+        p.mouth = mo
+        p.look = (0, -26) if t < T_EAT[0] else (0, -8)
+    for te in T_EAT:
+        sq += 0.08 * B.spring(t - te - EAT_DUR, 3.2, 6.0)
+    ch0 = T_EAT[-1] + EAT_DUR + 0.08                             # 嚼两下
+    if ch0 <= t < ch0 + 0.44:
+        sq += 0.07 * abs(math.sin((t - ch0) * math.pi / 0.22))
+        p.happy = 1.0
+    # 推导：抬眼看头顶的念头链
+    if 79.58 <= t < 81.05:
+        q = eio(prog(t, 79.58, 79.85))
+        tx = -36 + 30 * prog(t, T_CHAIN[0], T_CHAIN[-1] + 0.2)
+        p.look = (lerp(0, tx, q), lerp(0, -30, q))
+        p.tilt = 4 * q
+    # 设计表演：眯眼坏笑、歪头、一只手叉起来，聚光灯
+    act = eio(prog(t, 81.08, 81.30)) * (1 - eio(prog(t, T_CARD, T_CARD + 0.22)))
+    if act > 0:
+        p.lid = act; p.smirk = act
+        p.tilt = lerp(p.tilt, -6, act)
+        p.arm_r = max(p.arm_r, 48 * act)
+        p.look = (lerp(p.look[0], 26, act), lerp(p.look[1], 6, act))
+    sq += 0.10 * B.spring(t - 81.12, 3.2, 6.0)
+    # 卡片出来：转头看卡片，左手指过去
+    if t >= T_CARD:
+        q = eio(prog(t, T_CARD, T_CARD + 0.25))
+        p.look = (lerp(p.look[0], -58, q), lerp(p.look[1], -6, q))
+        pt = eo(prog(t, T_CARD + 0.2, T_CARD + 0.45)) * (1 - eio(prog(t, 83.2, 83.5)))
+        p.arm_l = max(p.arm_l, 18 * pt); p.reach_l = 50 * pt
+    # 前两步：盖章时开心一蹦
+    hop2 = bump(t, T_QIAN + 0.08, 0.30)
+    p.lift += 46 * hop2
+    sq += 0.10 * B.spring(t - T_QIAN - 0.38, 3.0, 6.0)
+    if T_QIAN + 0.04 <= t < T_QIAN + 0.70:
+        p.happy = 1.0
+    # 第3段：第 3 步长出来 → 看过去；“怎么写”歪头挠头
+    if t >= T_TISHI3 - 0.1:
+        q = eio(prog(t, T_TISHI3 - 0.1, T_TISHI3 + 0.25))
+        p.look = (lerp(p.look[0], -50, q), lerp(p.look[1], 18, q))
+    if t >= T_ZENME3 - 0.05:
+        q = eio(prog(t, T_ZENME3 - 0.05, T_ZENME3 + 0.22))
+        p.tilt = lerp(p.tilt, 9, q)
+        p.arm_r = max(p.arm_r, 72 * q + 8 * q * math.sin((t - T_ZENME3) * 26))
+        p.look = (lerp(p.look[0], 10, q), lerp(p.look[1], -30, q))
+        sq += 0.08 * B.spring(t - T_ZENME3, 3.0, 6.0)
+    p.blink = B.blink_at(t, BLINKS)
+    p.sy, p.sx = 1 - sq, 1 + sq * 0.7
+    return p
+
+
+@functools.lru_cache(maxsize=2)
+def spot_mask(cx):
+    m = np.zeros((H, W), np.float32)
+    pts = np.array([(cx - 70, -20), (cx + 70, -20), (cx + 380, BOT_GY + 10), (cx - 380, BOT_GY + 10)], np.int32)
+    cv2.fillPoly(m, [pts], 0.55, cv2.LINE_AA)
+    cv2.ellipse(m, (int(cx), int(BOT_GY)), (360, 46), 0, 0, 360, 1.0, -1, cv2.LINE_AA)
+    return cv2.GaussianBlur(m, (0, 0), 26)
+
+
+def sparkles(cv, t, t0, cx, cy, op=1.0):
+    u = prog(t, t0, t0 + 0.5)
+    if u <= 0 or u >= 1:
         return
-    lay = chip_layer(stack)
-    x0, y0 = chip_xy(i)
-    cx, cy = X + x0 + CHIP_W * CHIP_BIG / 2, Y + y0 + CHIP_H * CHIP_BIG / 2
-    if drop:
-        cy -= 420 * (1 - eback(p, 1.1))
-        s = CHIP_BIG
-    else:
-        s = CHIP_BIG * lerp(0.6, 1.0, eback(p, 1.8))
-    if send > 0:                                                  # 发出去：缩回原大小，飞到右上角（用户消息）
-        s1 = 0.92
-        tx = X + CH[2] - 60 - (lay.w * s1) - (1 - i) * (CHIP_W * s1 + 40)
-        tcx, tcy = tx + lay.w * s1 / 2, Y + 120 + lay.h * s1 / 2
-        cx, cy = lerp(cx, tcx, send), lerp(cy, tcy, send)
-        s = lerp(s, s1, send)
-    o = op * clamp(p * 3)
-    place_c(cv, lay, cx, cy, s, o)
-    lo = eo(prog(t, t_lab, t_lab + 0.22))
-    if lo > 0:
-        ox, oy = (0, 14) if stack else (0, 0)
-        lx = cx + (ox + 100 - lay.w / 2) * s
-        ly = cy + (oy + CHIP_H / 2 - lay.h / 2) * s
-        sz = int(round(52 * s))
-        put_text(cv, label, lx, ly - sz * 0.62, sz, (0.24, 0.2, 0.16), SANSB, op=o * lo, shadow=0, s_=lerp(1.2, 1.0, eo(lo)))
+    for j in range(6):
+        a = j / 6 * 2 * math.pi + 0.4
+        r = lerp(170, 300, eo(u))
+        x, y = cx + r * math.cos(a), cy + r * math.sin(a) * 0.7
+        d = int(26 * (1 - u)) + 4
+        place(cv, L(np.ones((d, d, 3), np.float32) * AMBER, np.ones((d, d), np.float32)), x - d / 2, y - d / 2,
+              op=op * (1 - u))
 
 
-def page_card(cv, t, X, Y, op_win):
-    """69.62–75.40：答案栏空着的剧本页 → 缩成小卡片浮在窗口里 → 沿弧线丢进输入框。"""
-    if t < 69.68 or t >= 75.42:
-        return
-    lay = page_img(t, "blank")
-    pin = eo(prog(t, 69.68, 70.08))
-    shr = eio(prog(t, T_AI, T_AI + 0.45))
-    cx = lerp(PCX - 520 * (1 - pin), CARD_C[0], shr)
-    cy = lerp(PCY, CARD_C[1], shr)
-    s = lerp(1.0, CARD_S, shr); ang = CARD_A * shr
-    op = pin
-    if shr >= 1:
-        cy += 6 * math.sin((t - T_AI) * 2.4)                         # 轻轻浮着
-        ang += 1.2 * math.sin((t - T_AI) * 1.7)
-    th = prog(t, 74.63, T_DIU)
-    if th > 0:                                                    # 抛物线丢进输入框
-        q = th ** 1.25                                            # 越飞越快
-        tx, ty = X + chip_xy(0)[0] + CHIP_W * CHIP_BIG / 2, Y + chip_xy(0)[1] + CHIP_H * CHIP_BIG / 2
-        p0, p1, p2 = np.array([cx, cy]), np.array([lerp(cx, tx, 0.55), min(cy, ty) - 260]), np.array([tx, ty])
-        pos = (1 - q) ** 2 * p0 + 2 * (1 - q) * q * p1 + q ** 2 * p2
-        cx, cy = pos
-        s = lerp(CARD_S, 0.24, q); ang = lerp(ang, -14, q)
-        op *= 1 - prog(t, T_DIU - 0.03, T_DIU + 0.08)
-    page_place(cv, lay, cx, cy, s, ang, op, shadow=0.45)
+def list_item(cv, i, t, x=None, y=None, op=1.0):
+    n, s = LIST[i]
+    x = LIST_X if x is None else x; y = LIST_Y[i] if y is None else y
+    put_text(cv, n, x, y, LIST_SZ, tuple(AMBER), SANSB, op=op)
+    put_text(cv, s, x + LIST_SZ * 1.15, y, LIST_SZ, tuple(CREAM), SANSB, op=op)
 
 
-PIPE_X, PIPE_Y, PIPE_W, PIPE_H, PIPE_G = 50, 262, 530, 520, 45
-STEP_NAMES = ["① 吃透剧情", "② 推导心理过程", "③ 设计表演"]
-PLOT_TAGS = ["报仇", "洗脑", "审判"]
+# ---- SKILL 卡片
+@functools.lru_cache(maxsize=1)
+def card_text():
+    S = 2
+    im = Image.new("RGBA", (CW * S, CH3 * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    for y, s, sz, f, col in ROWS:
+        d.text((60 * S, y * S), s, font=fnt(f, sz * S), fill=col + (255,))
+    d.line((60 * S, 124 * S, (CW - 60) * S, 124 * S), fill=(200, 160, 100, 255), width=3 * S)
+    return rgba(im.resize((CW, CH3), Image.LANCZOS))
 
 
-@functools.lru_cache(maxsize=8)
-def pipe_card(i, lit):
-    w, h = PIPE_W, PIPE_H; S = 2
+@functools.lru_cache(maxsize=1)
+def inbox_layer():
+    x, y, w, h = INBOX; S = 2
     im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 22 * S, fill=(42, 40, 38, 255),
-                        outline=(240, 168, 72, 255) if lit else (78, 74, 68, 255), width=(4 if lit else 2) * S)
-    d.text((30 * S, 26 * S), STEP_NAMES[i], font=fnt(SANSB, 58 * S),
-           fill=(240, 168, 72, 255) if lit else (150, 145, 140, 255))
-    if i == 0:                                                    # 迷你剧本
-        d.rounded_rectangle((30 * S, 122 * S, (w - 30) * S, 330 * S), 12 * S, fill=(236, 228, 210, 255))
-        for k, ln in enumerate([360, 300, 400, 250, 330]):
-            y = (150 + k * 36) * S
-            d.line((54 * S, y, (54 + ln) * S, y), fill=(150, 136, 116, 255), width=10 * S)
+    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 16 * S, fill=(255, 250, 236, 255), outline=(200, 170, 120, 255), width=3 * S)
+    d.text((26 * S, h * S / 2), "表演提示词：", font=fnt(SANS, 46 * S), fill=(150, 132, 110, 255), anchor="lm")
     return rgba(im.resize((w, h), Image.LANCZOS))
 
 
-def tag_pos0(j):
-    """①卡片里剧情标签的位置（卡片坐标）。"""
-    return 30 + j * 162, 356
+@functools.lru_cache(maxsize=1)
+def stamp2():
+    S = 2; f = fnt(SERIF, 80 * S); tw = f.getlength("前两步") / S
+    w, h = int(tw + 70), 132
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    col = (196, 72, 44, 235)
+    d.rounded_rectangle((6 * S, 6 * S, (w - 6) * S, (h - 6) * S), 14 * S, outline=col, width=7 * S)
+    d.text((w * S / 2, h * S / 2), "前两步", font=f, fill=col, anchor="mm")
+    a = np.asarray(im.resize((w, h), Image.LANCZOS), np.float32) / 255
+    n = np.random.default_rng(11).random((h, w)).astype(np.float32)
+    a[..., 3] *= np.clip(0.78 + 0.35 * cv2.GaussianBlur(n, (0, 0), 1.2), 0, 1)
+    return L(a[..., :3] * a[..., 3:4], a[..., 3].copy())
 
 
-CURVE = np.array([(30, 432), (100, 396), (182, 352), (265, 300), (348, 252), (430, 200), (500, 168)], np.float32)
-NODE_IDX = [1, 3, 5]
+def card_layer(t):
+    """当前高度的卡片（纸 + 字 + 高亮 + 第 3 步 + 印章），返回 Layer。"""
+    g = eio(prog(t, T_TISHI3, T_TISHI3 + 0.38))
+    h = int(round(lerp(CH2, CH3, g)))
+    m = rr_fill(CW, h, 22)
+    P = np.ones((h, CW, 3), np.float32) * CARD_PAPER
+    tl = card_text()
+    tp, ta = tl.p[:h], tl.a[:h].copy()
+    ta[ROWS[6][0] - 10:] *= g                                     # 第 3 步跟着长出来
+    if g > 0:                                                      # 前两步压暗一点，第 3 步是重点
+        dim = 0.45 * g
+        ta[:ROWS[6][0] - 20] *= 1 - dim
+    P = P * (1 - ta[..., None]) + tp
+    for k, (y0, y1) in enumerate(HL):                               # 前两步刷高亮
+        q = eio(prog(t, T_YANJI + 0.35 * k, T_YANJI + 0.35 * k + 0.45)) * (1 - eio(prog(t, 84.70, 85.30)))
+        if q > 0:
+            x1 = int(lerp(40, CW - 40, q))
+            P[y0:y1, 40:x1] = P[y0:y1, 40:x1] * 0.72 + AMBER * 0.28
+    if g > 0:
+        ib = inbox_layer(); x, y = INBOX[0], INBOX[1]
+        if y + ib.h <= h:
+            P[y:y + ib.h, x:x + ib.w] = P[y:y + ib.h, x:x + ib.w] * (1 - ib.a[..., None] * g) + ib.p * g
+            if (t - T_TISHI3) % 0.8 < 0.45:                       # 光标
+                cx = x + 26 + int(fnt(SANS, 46).getlength("表演提示词：")) + 6
+                P[y + 16:y + ib.h - 16, cx:cx + 4] = np.array([0.35, 0.3, 0.25], np.float32)
+    so, k = stamp(t, T_QIAN, 0.22, 0.25)
+    out = L(P * m[..., None], m)
+    if so > 0:
+        sl = stamp2()
+        with canvas_size(CW, h):
+            place_rot(out.p, sl, 800, 318, k, 8.0, so)
+    return out
 
 
-def curve_pts():
-    xs = np.linspace(0, 1, 60)
-    return np.array([np.interp(xs * (len(CURVE) - 1), np.arange(len(CURVE)), CURVE[:, 0]),
-                     np.interp(xs * (len(CURVE) - 1), np.arange(len(CURVE)), CURVE[:, 1])], np.float32).T
-
-
-def as_layer(fn, box):
-    """fn 在黑底和白底上各画一次，反推出这一层的颜色和透明度（用于整体缩放淡出）。"""
-    x0, y0, x1, y1 = [int(round(v)) for v in box]
-    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
-    c0 = np.zeros((H, W, 3), np.float32); c1 = np.ones((H, W, 3), np.float32)
-    fn(c0); fn(c1)
-    a = np.clip(1 - (c1 - c0).mean(2), 0, 1)
-    return L(c0[y0:y1, x0:x1].copy(), a[y0:y1, x0:x1].copy()), (x0 + x1) / 2, (y0 + y1) / 2
-
-
-def beat_chat2(cv, t):
-    """72.12–82.12：窗口从右滑进；无所不知的 AI；剧本丢进输入框、一整集砸进来；发出 → 三段流水线逐段点亮。"""
-    if t < T_AI or t >= 82.14:
+def draw_card(cv, t, op_scale=1.0):
+    if t < T_CARD:
         return
-    pin = eo(prog(t, T_AI, T_AI + 0.45))
-    mo = eio(prog(t, T_ZHEYE, T_ZHEYE + 0.30))
-    X = CH[0] + 1300 * (1 - pin); Y = CH[1]
-    if T_ZHENGJI + 0.30 <= t < T_ZHENGJI + 0.75:                   # 一整集砸进来，窗口一震
-        u = t - T_ZHENGJI - 0.30
-        Y += 7 * math.sin(u * 38) * math.exp(-u * 10)
-    op = clamp(pin * 1.6)
-    send = eio(prog(t, T_RANG, T_RANG + 0.40))
-    glow = 0.0
-
-    def draw(c, o):
-        chat_at(c, X, Y, o, inp=1 - send, glow=glow)
-        _chat2_content(c, t, X, Y, o, send)
-    if mo <= 0:
-        draw(cv, op); return
-    lay, cx, cy = as_layer(lambda c: draw(c, 1.0), (X - 70, Y - 50, X + CH[2] + 70, Y + CH[3] + 90))
-    place_c(cv, lay, cx, cy, 1 - 0.12 * mo, 1 - mo)
+    p = prog(t, T_CARD, T_CARD + 0.40)
+    s = lerp(0.88, 1.0, eback(p, 1.5))
+    lay = card_layer(t)
+    sh = 0.0
+    if T_QIAN + 0.18 <= t < T_QIAN + 0.6:
+        u = t - T_QIAN - 0.18
+        sh = 5 * math.sin(u * 40) * math.exp(-u * 12)
+    cx, cy = CX0 + CW / 2, CY0 + lay.h / 2 + sh
+    op = clamp(p * 2.5) * op_scale
+    sa, _ = shadow_alpha(CW, lay.h, 22)
+    place_c(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * 0.5), cx, cy + 16, s, op)
+    place_c(cv, lay, cx, cy, s, op)
 
 
-def _chat2_content(cv, t, X, Y, op, send):
-    # 头像 + 无所不知的 AI
-    ap = prog(t, T_WUSUO, T_WUSUO + 0.30)
-    if ap > 0:
-        av = avatar(52)
-        sc = lerp(0.4, 1.0, eback(ap, 1.8))
-        place_c(cv, av, X + 50 + 52, Y + 120 + 52, sc, op * clamp(ap * 3))
-        pulse = prog(t, T_WUSUO + 0.1, T_WUSUO + 0.8)
-        if 0 < pulse < 1:
-            place_c(cv, ring_layer(52, 3), X + 102, Y + 172, 1 + 0.9 * eo(pulse), op * (1 - pulse))
-        bounce = 1 + 0.08 * math.sin(math.pi * prog(t, T_AIYA, T_AIYA + 0.25))
-        text_wipe(cv, "无所不知的 AI", X + 180, Y + 128, int(round(72 * bounce)), CREAM,
-                  eio(prog(t, T_WUSUO + 0.05, T_WUSUO + 0.5)), SANSB, op=op)
-    # 拖放区（剧本飞过来时出现，落下时亮一下）
-    zo = eo(prog(t, 74.50, 74.80)) * (1 - eio(prog(t, T_RANG, T_RANG + 0.30)))
-    if zo > 0:
-        place(cv, dropzone_layer(False), X + DZ[0], Y + DZ[1], op=op * zo)
-        lit = eo(prog(t, T_DIU - 0.05, T_DIU + 0.15)) * (1 - eio(prog(t, T_DIU + 0.25, T_DIU + 0.9)))
-        lit = max(lit, eo(prog(t, T_ZHENGJI + 0.2, T_ZHENGJI + 0.35)) * (1 - eio(prog(t, T_ZHENGJI + 0.45, T_ZHENGJI + 1.0))))
-        if lit > 0:
-            place(cv, dropzone_layer(True), X + DZ[0], Y + DZ[1], op=op * zo * lit)
-    # 附件
-    chip_draw(cv, X, Y, 0, False, "片段", T_DIU, T_PIANDUAN, t, op, send)
-    chip_draw(cv, X, Y, 1, True, "一整集", T_ZHENGJI - 0.04, T_ZHENGJI + 0.1, t, op, send, drop=True)
-    # 剧本小卡片（在窗口之上）
-    page_card(cv, t, X, Y, op)
-    # 三段流水线
-    if t >= T_RANG + 0.28:
-        _pipeline(cv, t, X, Y, op)
-
-
-def _pipeline(cv, t, X, Y, op):
-    for i in range(3):
-        x = X + PIPE_X + i * (PIPE_W + PIPE_G); y = Y + PIPE_Y
-        p = prog(t, T_RANG + 0.28 + i * 0.09, T_RANG + 0.62 + i * 0.09)
-        if p <= 0:
+def bot_scene(cv, t):
+    """72.20–87.35。"""
+    if t < DJ_OUT or t >= 87.35:
+        return cv
+    pose = bot_pose(t)
+    # 聚光灯（设计表演）
+    sp = eio(prog(t, 81.10, 81.36)) * (1 - eio(prog(t, T_CARD, T_CARD + 0.3)))
+    if sp > 0:
+        m = spot_mask(int(HX))[..., None]
+        cv = cv * (1 - 0.34 * sp * (1 - m)) + np.array([1.0, 0.85, 0.6], np.float32) * 0.30 * m * sp
+    # 文字：无所不知的 AI
+    wo = 1 - eio(prog(t, 74.62, 74.92))
+    if t >= T_WUSUO and wo > 0:
+        dy = -40 * (1 - wo)
+        text_wipe(cv, "无所不知的", 150, 330 + dy, 96, CREAM, eio(prog(t, T_WUSUO, T_WUSUO + 0.45)), SANSB, op=wo)
+        o, k = stamp(t, T_AIYA, 0.24, 0.35)
+        if o > 0:
+            put_text(cv, "AI", 150 + fnt(SANSB, 96).getlength("无所不知的") + 18, 300 + dy, 140, tuple(AMBER), SANSB,
+                     op=o * wo, s_=k, glow=0.3)
+    # 步骤清单
+    lo = 1.0 - eio(prog(t, T_CARD, T_CARD + 0.30))
+    for i, t0 in enumerate(T_STEPS):
+        if t < t0 or lo <= 0:
             continue
-        lit_t = T_STEPS[i]
-        lit = t >= lit_t
-        pop = 1 + 0.035 * math.sin(math.pi * prog(t, lit_t, lit_t + 0.3))
-        s = lerp(0.9, 1.0, eback(p, 1.4)) * pop
-        lay = pipe_card(i, lit)
-        place_c(cv, lay, x + PIPE_W / 2, y + PIPE_H / 2 + 40 * (1 - eo(p)), s, op * clamp(p * 2.5))
-        if i < 2:                                                    # 两卡之间的小箭头，下一步亮起时变琥珀色
-            ax = x + PIPE_W + PIPE_G / 2
-            on = t >= T_STEPS[i + 1] - 0.12
-            put_text(cv, "›", ax, y + PIPE_H / 2 - 4, 90, tuple(AMBER if on else GREY), SANSB, anchor="mm",
-                     op=op * clamp(p * 2.5), shadow=0)
-    X0, Y0 = X + PIPE_X, Y + PIPE_Y                                    # ①卡片左上角
-    X1 = X0 + PIPE_W + PIPE_G; X2 = X1 + PIPE_W + PIPE_G
-    # ① 荧光笔逐行划过，划出剧情标签
-    for k, row in enumerate([0, 2, 3]):
-        hp = eio(prog(t, T_STEPS[0] + k * 0.2, T_STEPS[0] + k * 0.2 + 0.25))
-        if hp > 0:
-            ln = [360, 300, 400, 250, 330][row]
-            wdt = max(1, int(ln * hp) + 16)
-            band = L(np.ones((24, wdt, 3), np.float32) * AMBER * 0.5, np.full((24, wdt), 0.5, np.float32))
-            place(cv, band, X0 + 46, Y0 + 150 + row * 36 - 12, op=op)
-    cp = eio(prog(t, T_STEPS[1] + 0.05, T_STEPS[1] + 0.85))          # ② 情绪一层层往上的曲线
-    if cp > 0:
-        pts = curve_pts() + [X1, Y0]
-        draw_line(cv, partial(pts, cp), 6, AMBER, op, glow=0.4)
-    for j, lab in enumerate(PLOT_TAGS):                                  # ①划出剧情标签 → ②飞到曲线节点上
-        t_in = T_STEPS[0] + 0.25 + j * 0.2
-        p = prog(t, t_in, t_in + 0.22)
-        if p <= 0:
-            continue
-        tx, ty = tag_pos0(j)
-        fp = eio(prog(t, T_STEPS[1] + j * 0.16, T_STEPS[1] + j * 0.16 + 0.45))
-        lay = tag(lab, fp > 0.5, 52)
-        nx, ny = CURVE[NODE_IDX[j]]
-        sx, sy = X0 + tx, Y0 + ty
-        ex, ey = X1 + nx - lay.w / 2, Y0 + ny - lay.h / 2
-        x_ = lerp(sx, ex, fp); y_ = lerp(sy, ey, fp) - 110 * math.sin(math.pi * fp)
-        sc = lerp(0.6, 1.0, eback(p, 1.8))
-        place(cv, lay, x_ + lay.w * (1 - sc) / 2, y_ + lay.h * (1 - sc) / 2, sc, op * clamp(p * 3))
-    # ③ 设计表演：小窗里播原片，标出眼神和嘴角
-    vx, vy, vw, vh = X2 + 30, Y0 + 120, PIPE_W - 60, 270
-    vp = eo(prog(t, T_STEPS[2], T_STEPS[2] + 0.3))
-    if t >= T_RANG + 0.6:
-        src = 5.33 + max(0.0, t - T_STEPS[2])
-        fr8 = RR("cd").get(min(src, 7.4))
-        fc = face_center("cd", 5.33, 6.53)
-        sv = vh / 1080 * 1.55
-        cxv, cyv = clamp_center(fc[0], fc[1] - 40, sv, vw, vh, W, H)
-        img = view(fr8, vw, vh, cxv, cyv, sv)
-        img = img * lerp(0.35, 1.0, vp)
-        draw_panel(cv, img, vx, vy, r=14, border=0.15, shadow=0, op=op)
-        if vp > 0:
-            lp = F.at("cd", src)
-            if lp is not None:
-                P = (lp - [cxv, cyv]) * sv + [vx + vw / 2, vy + vh / 2]
-                for part, dt in [("eyes", 0.15), ("mouth", 0.35)]:
-                    polys = np.concatenate([P[idx] for idx in PARTS[part]])
-                    b0 = polys.min(0) - 12; b1 = polys.max(0) + 12
-                    brk(cv, (b0[0], b0[1], b1[0], b1[1]), prog(t, T_STEPS[2] + dt, T_STEPS[2] + dt + 0.25), AMBER, 18, 3, op)
-        lo = eo(prog(t, T_STEPS[2] + 0.3, T_STEPS[2] + 0.55))
-        if lo > 0:
-            put_text(cv, "胜券在握 · 戏谑", vx, vy + vh + 30, 54, tuple(CREAM), SANSB, op=op * lo, shadow=0)
-    # ②得出结论 → 飞进③
-    cq = prog(t, T_STEPS[1] + 0.85, T_STEPS[1] + 1.10)
-    if cq > 0:
-        fly = eio(prog(t, T_STEPS[2] - 0.32, T_STEPS[2]))
-        o = op * eo(cq) * (1 - prog(t, T_STEPS[2] - 0.05, T_STEPS[2] + 0.05))
-        x = lerp(X1 + 30, X2 + 60, fly); y = lerp(Y0 + 446, Y0 + 230, fly) - 80 * math.sin(math.pi * fly)
-        put_text(cv, "我是来审判的", x, y, int(round(lerp(56, 40, fly))), tuple(AMBER), SERIF, op=o, shadow=0.6)
+        p = prog(t, t0, t0 + 0.30)
+        o = eo(p) * (lo if i < 2 else 1 - eio(prog(t, T_CARD - 0.04, T_CARD + 0.14)))
+        if i < 2 and t >= T_CARD:                                 # 清单①②滑到卡片对应那一行
+            q = eio(prog(t, T_CARD, T_CARD + 0.30))
+            list_item(cv, i, t, lerp(LIST_X, CX0 + 60, q), lerp(LIST_Y[i], CY0 + ROWS[1 + 2 * i][0] - 6, q), o)
+        else:
+            list_item(cv, i, t, LIST_X - 40 * (1 - eo(p)), None, o)
+    draw_card(cv, t)
+    # 念头链（推导心理过程）
+    if T_CHAIN[0] - 0.25 <= t < 81.22:
+        col = (1 - eio(prog(t, 80.96, 81.22)))
+        hx, hy = B.head_top(pose, -120)
+        for j in range(3):                                          # 冒出来的小方块
+            u = prog(t, 79.66 + j * 0.08, 79.66 + j * 0.08 + 0.22)
+            if u > 0:
+                d = 16 + 8 * j
+                x = lerp(hx, 1040 + 18 * j, 0.25 + 0.25 * j); y = lerp(hy, 470, 0.3 + 0.25 * j) - 10 * j
+                place(cv, L(np.ones((d, d, 3), np.float32) * B.ORANGE, np.ones((d, d), np.float32)), x - d / 2, y - d / 2,
+                      op=eo(u) * col * (1 - prog(t, T_CHAIN[0], T_CHAIN[0] + 0.3)))
+        prev = None
+        for j, (lab, (x, y)) in enumerate(THOUGHT):
+            u = prog(t, T_CHAIN[j], T_CHAIN[j] + 0.30)
+            if u <= 0:
+                continue
+            lay = tag(lab, True, 56)
+            if col < 1:                                             # 收进脑袋里
+                c = 1 - col
+                x, y = lerp(x, HX, c), lerp(y, B.head_top(pose)[1] + 40, c)
+            sc = lerp(0.4, 1.0, eback(u, 1.9)) * (1 - 0.7 * (1 - col))
+            if prev is not None:
+                a = eio(prog(t, T_CHAIN[j] - 0.05, T_CHAIN[j] + 0.2))
+                p0 = np.array(prev) + [60, -30]; p1 = np.array([x, y]) + [-70, 20]
+                pts = bez(p0, (p0[0] + 30, p1[1] + 10), p1, 20)
+                draw_line(cv, partial(pts, a), 5, AMBER, col, glow=0.3)
+            place_c(cv, lay, x, y, sc, clamp(u * 3) * col)
+            prev = (x, y)
+    draw_cards(cv, t, pose)
+    B.draw(cv, pose)
+    if T_AIYA <= t:
+        sparkles(cv, t, T_AIYA, HX, B.head_top(pose)[1] + 120)
+    if T_QIAN <= t:
+        sparkles(cv, t, T_QIAN + 0.1, HX, B.head_top(pose)[1] + 120)
+    qo = prog(t, T_ZENME3, T_ZENME3 + 0.26)                          # 头顶冒“？”
+    if qo > 0:
+        hx, hy = B.head_top(pose, 150)
+        wob = 1 + 0.07 * B.spring(t - T_ZENME3 - 0.26, 2.4, 3.5)
+        put_text(cv, "？", hx + 40, hy - 120, 190, tuple(AMBER), SERIF, anchor="mm", op=eo(qo),
+                 s_=lerp(0.3, 1.0, eback(qo, 1.8)) * wob, glow=0.3)
+    # 87.0 前后：推进到空着的提示词框，纸铺满画面（接第二招 PV）
+    if t >= T_ZOOM:
+        z = eio(prog(t, T_ZOOM, 87.35))
+        s = lerp(1.0, 4.2, z)
+        ax, ay = ZOOM_A
+        ang = -2.0 * math.sin(math.pi * z)
+        M = cv2.getRotationMatrix2D((ax, ay), ang, s)
+        cv = cv2.warpAffine(cv, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE)
+        pf = eio(prog(t, 87.08, 87.35))
+        cv = cv * (1 - pf) + PAPER_IMG * pf
+    return cv
 
 
-# ------------------------------------------------------------------ SKILL.md
+# ------------------------------------------------------------------ SKILL.md（第3段引用 DOC）
 DOC = (340, 70, 1240, 790)
-
-
-def beat_doc(cv, t):
-    """81.82–84.60：SKILL.md，前两步刷高亮，第三步压暗。"""
-    if t < T_ZHEYE:
-        return
-    p = eio(prog(t, T_ZHEYE + 0.16, T_ZHEYE + 0.56))
-    head, body = r1.doc_layers()
-    hb = np.concatenate([head, body[:DOC[3] - 150]], 0)
-    s = 1.06 - 0.06 * p
-    w, h = int(DOC[2] * s), int(DOC[3] * s)
-    img = cv2.resize(hb, (w, h), interpolation=cv2.INTER_AREA) if s != 1 else hb.copy()
-    x, y = DOC[0] + DOC[2] * (1 - s) / 2, DOC[1] + DOC[3] * (1 - s) / 2
-    if s == 1:
-        for blk, t0 in [((2, 3), T_YANJI), ((4, 5), T_YANJI + 0.35)]:
-            q = eio(prog(t, t0, t0 + 0.45))
-            if q > 0:
-                y0 = 150 + 30 + 70 * blk[0] - 10; y1 = 150 + 30 + 70 * blk[1] + 58
-                x0 = 40; x1 = int(lerp(40, DOC[2] - 40, q))
-                img[y0:y1, x0:x1] = img[y0:y1, x0:x1] * (1 - 0.30) + AMBER * 0.30
-        d = eio(prog(t, T_QIAN, T_QIAN + 0.4))
-        if d > 0:
-            y0 = 150 + 30 + 70 * 6 - 12
-            img[y0:] = img[y0:] * (1 - 0.45 * d) + np.array([0.3, 0.29, 0.28], np.float32) * 0.45 * d
-    draw_panel(cv, img, x, y, r=16, border=0.0, op=p)
-    o, k = stamp(t, T_QIAN, 0.24, 0.2)
-    if o > 0:
-        put_text(cv, "前两步", 1640, 160, 120, tuple(AMBER), SERIF, vertical=True, op=o, s_=k, glow=0.3)
-
-
-def beat_blank(cv, t):
-    """69.62–72.12：剧本页回来，答案栏空着，三个问号依次蹦进去（之后由 page_card 接着缩小、丢进对话框）。"""
-    if 69.68 <= t < T_AI:
-        page_card(cv, t, CH[0], CH[1], 1.0)
 
 
 # ------------------------------------------------------------------ 合成
@@ -1292,9 +1490,8 @@ def frame(t):
     cv = beat_judge(cv, t)
     beat_page(cv, t)
     beat_chat1(cv, t)
-    beat_blank(cv, t)
-    beat_chat2(cv, t)
-    beat_doc(cv, t)
+    cv = beat_motive(cv, t)
+    cv = bot_scene(cv, t)
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
@@ -1311,7 +1508,7 @@ def render_range(a, b, out):
 
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第3版"
+    name = "第4版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
