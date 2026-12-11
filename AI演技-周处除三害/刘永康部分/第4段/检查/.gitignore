@@ -1,2 +1,4 @@
 still_*.png
 __pycache__/
+chunk_*.mp4
+chunks.txt
