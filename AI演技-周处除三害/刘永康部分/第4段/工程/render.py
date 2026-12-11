@@ -644,10 +644,10 @@ LIPC = np.array([0.78, 0.22, 0.17], np.float32)        # 插画唇色
 WARM = np.array([0.95, 0.62, 0.28], np.float32)        # 光锥
 
 ST_IN = (164.28, 164.62)                               # 舞台淡入
-DRAW = (164.36, 164.96)                                # 线稿画出
+DRAW = (164.30, 165.10)                                # 线稿画出
 FLY = (166.88, 167.42)                                 # 标签飞成公式
 FB_OUT = (169.45, 169.95)                              # 公式退场
-PUSH = (171.12, 171.55)                                # 线稿推近到素材位置
+PUSH = (171.02, 171.58)                                # 线稿推近到素材位置
 FT_IN = (171.30, 171.62)                               # 素材在线稿下面淡入
 HEAD_MV = (171.18, 171.52)                             # “反向限制”挪到右上
 TRI = (175.08, 175.46)                                 # 三联竖条
@@ -832,8 +832,6 @@ def mk_xf(s, c_out, P0=None):
     return lambda pts: (np.asarray(pts, np.float32) - c) * s + c_out
 
 
-FA = (0.76, (960, 392))                       # 线稿 + 四个标签
-FBX = (0.66, (960, 460))                      # 公式组装时的虚影
 FOOT_C = None
 
 
@@ -911,20 +909,6 @@ def row_x():
     return xs
 
 
-def label_anchor(i, P, xf, breath):
-    """A 态：标签中心 + 引线两端。"""
-    paths = lineart(P, breath)
-    if i == 0:
-        p = xf(P[[33]])[0]; return (p[0] - 360, p[1] - 78), p, (p[0] - 215, p[1] - 78)
-    if i == 1:
-        p = xf(P[[61]])[0]; return (p[0] - 380, p[1] + 44), p, (p[0] - 215, p[1] + 44)
-    if i == 2:
-        p = xf(P[[300]])[0]; return (p[0] + 330, p[1] - 40), p, (p[0] + 230, p[1] - 40)
-    sh = xf(paths["sh1"])
-    p = sh[len(sh) // 2]
-    return (p[0] + 330, p[1] - 90), p, (p[0] + 230, p[1] - 90)
-
-
 def draw_label(cv, i, cx, cy, size_k, op, sub_op, wipe=1.0, glow=0.0):
     word, sub, must = COLS[i]
     size = int(round((112 if must else 96) * size_k))
@@ -942,49 +926,67 @@ def breath_at(t):
     return 7.0 * math.sin((t - T_HUXI) * 2 * math.pi / 1.6) * eo(prog(t, T_HUXI, T_HUXI + 0.4)) if t > T_HUXI else 0.0
 
 
+PA_C, PA_S = (700, 372), 470.0                     # A 态：剪影在左，标签在右
+PB_C = (1000, 440)                                  # 公式组装时：剪影挪到中间当背景
+LAB_X = 1480
+LAB_Y = {"brow": 175, "eye": 330, "mouth": 545, "chest": 760}
+PUSH_P0 = np.array([0.0, 0.10], np.float32)         # 推近时对准的点（头中部）
+PUSH_S = 3600.0
+
+
+def portrait_cs(t):
+    """剪影侧脸的位置/大小/透明度：A 态 → 公式背景虚影 → 推近铺满（素材从剪影里透出来）。"""
+    fly = eio(prog(t, *FLY))
+    c = np.array(PA_C, np.float32) * (1 - fly) + np.array(PB_C, np.float32) * fly
+    s = PA_S
+    ghost = lerp(1.0, 0.22, eio(prog(t, FLY[0] - 0.02, FLY[0] + 0.40)))
+    ghost = lerp(ghost, 1.0, eio(prog(t, 170.80, 171.10)))
+    pq = prog(t, *PUSH)
+    push = pq ** 2.2 if pq < 1 else 1.0                                  # 越推越快
+    if push > 0:
+        p0 = c + PUSH_P0 * s
+        s = math.exp(lerp(math.log(PA_S), math.log(PUSH_S), push))
+        p = p0 * (1 - push) + np.array([W / 2, H / 2], np.float32) * push
+        c = p - PUSH_P0 * s
+    return c, s, ghost, push
+
+
+def sil_mask(t):
+    import portrait as PT
+    c, s, _, _ = portrait_cs(t)
+    pts = PT.profile_poly(PT.profile_xf(c, s))
+    m = np.zeros((H, W), np.float32)
+    cv2.fillPoly(m, [np.int32(np.clip(pts, -4000, 6000) * 8)], 1.0, cv2.LINE_AA, shift=3)
+    return cv2.GaussianBlur(m, (0, 0), 1.2)
+
+
 def formula_part(cv, t):
     """164.3–171.7：线稿脸 + 公式 + “反向限制”。"""
     _T[0] = t
-    P = kq_neutral()
-    br = breath_at(t) / 0.70
-    fly = eio(prog(t, *FLY))
-    push = eio(prog(t, *PUSH))
-    # 线稿取景：A → 虚影 → 推近到素材位置
-    sA, cA = FA; sB, cB = FBX; sF, cF = foot_xf_params()
-    s = lerp(sA, sB, fly); c = np.array(cA) * (1 - fly) + np.array(cB) * fly
-    s = lerp(s, sF, push); c = c * (1 - push) + np.array(cF) * push
-    xf = mk_xf(s, c)
-    ghost = lerp(1.0, 0.16, eio(prog(t, FLY[0] - 0.02, FLY[0] + 0.40)))
-    ghost = lerp(ghost, 1.0, eio(prog(t, PUSH[0], PUSH[0] + 0.40)))
-    lit = {"eye": eo(prog(t, 164.62, 164.92)), "lip": eo(prog(t, 164.70, 165.00)), "brow": eo(prog(t, T_MEI - 0.10, T_MEI + 0.22))}
-    if t < FT_IN[1] + 0.02:
-        lit_k = 1 - eio(prog(t, PUSH[0], PUSH[1]))                        # 推近时褪回白线稿，接素材
-        draw_face(cv, P, xf, t, draw=prog(t, *DRAW), op=ghost,
-                  lit={k: v * lit_k for k, v in lit.items()}, breath=br if push < 0.5 else 0.0,
-                  fills=eo(prog(t, DRAW[0] + 0.35, DRAW[1] + 0.15)) * (1 - eio(prog(t, PUSH[0], PUSH[0] + 0.35))),
-                  body_op=1 - eio(prog(t, 171.22, 171.52)), fill_feats=1 - eio(prog(t, PUSH[0], PUSH[0] + 0.30)))
-    # 呼吸：胸口一道起伏的金线
+    import portrait as PT
+    br = breath_at(t)
+    c, sc, ghost, push = portrait_cs(t)
+    xf = PT.profile_xf(c, sc)
+    lit = {"eye": eo(prog(t, 164.86, 165.12)), "lip": eo(prog(t, 164.96, 165.22)), "brow": eo(prog(t, T_MEI - 0.10, T_MEI + 0.22))}
     hq = eo(prog(t, T_HUXI, T_HUXI + 0.45)) * (1 - eio(prog(t, FLY[0], FLY[0] + 0.3)))
-    if hq > 0:
-        sh = xf(lineart(P, br)["sh0"]); sh2 = xf(lineart(P, br)["sh1"])
-        y0 = (sh[0][1] + sh2[0][1]) / 2 + 52
-        xs_ = np.linspace(sh[len(sh) // 2][0], sh2[len(sh2) // 2][0], 90)
-        ys_ = y0 + 12 * np.sin((xs_ - xs_[0]) / 46 - (t - T_HUXI) * 5.0) * np.sin(np.linspace(0, math.pi, len(xs_)))
-        draw_line(cv, partial(np.stack([xs_, ys_], -1), hq), 3, AMBER, 0.9 * hq, glow=0.45)
-    # 四个标签：A 态出现（引线 + 擦出），B 态飞成一行
-    times = [(164.62, 164.95), (164.74, 165.07), (T_MEI, T_MEI + 0.33), (T_HUXI, T_HUXI + 0.33)]
+    if t < PUSH[1] + 0.02:
+        PT.draw_A(cv, t, {"c": c, "s": sc, "op": ghost, "draw": prog(t, *DRAW), "lit": lit, "breath": br if push <= 0 else 0.0,
+                          "breath_line": hq, "disc_op": 1 - eio(prog(t, PUSH[0], PUSH[0] + 0.25)),
+                          "feat_op": 1 - eio(prog(t, PUSH[0], PUSH[0] + 0.15))})
+    # 四个标签：A 态从五官引线拉到右边（眉头/眼神/嘴巴/呼吸 从上到下），B 态飞成一行
+    times = [(164.86, 165.18), (164.98, 165.30), (T_MEI, T_MEI + 0.33), (T_HUXI, T_HUXI + 0.33)]
     xs = row_x()
     out_q = eio(prog(t, *FB_OUT))
-    PA = kq_neutral()
-    xfA = mk_xf(*FA)
+    ancA = PT.anchors_profile(PT.profile_xf(PA_C, PA_S), PA_S, br)
     for i in range(4):
         a0, a1 = times[i]
         q = prog(t, a0, a1)
         if q <= 0:
             continue
-        (lx, ly), fp, le = label_anchor(i, PA, xfA, br)
+        key = ["eye", "mouth", "brow", "chest"][i]
+        lx, ly = LAB_X, LAB_Y[key]
+        fp = ancA[key]; le = (lx - 150, ly)
         fi = eio(prog(t, FLY[0] + 0.05 * i, FLY[1] + 0.05 * i))
-        # 引线（A 态）
         lq = eo(q) * (1 - eio(prog(t, FLY[0] - 0.12, FLY[0] + 0.12)))
         if lq > 0:
             draw_line(cv, partial([fp, le], lq), 2.2, LINE, 0.75 * lq, glow=0.15)
@@ -1049,11 +1051,10 @@ def rules_part(cv, t):
         cv *= (1 - k)[None, :, None]
     # 1 五官扭曲：五官线稿留在脸上，变琥珀色并扭动
     f_op = 1 - eio(prog(t, 172.45, 172.80))
-    if FT_IN[1] + 0.02 <= t < 172.85:
+    if PUSH[1] - 0.02 <= t < 172.85:
         Pn = kq_neutral()
-        m = eio(prog(t, 171.64, 171.95))
-        Pm = Pn * (1 - m) + P * m
-        draw_face(cv, Pm, kq_xf, t, op=f_op, keep=FEATS, amber_feats=eo(prog(t, 171.64, 171.90)),
+        Pm = P
+        draw_face(cv, Pm, kq_xf, t, draw=prog(t, 171.58, 172.05), op=f_op, keep=FEATS, amber_feats=1.0,
                   wob=eo(prog(t, 171.70, 172.0)), fill_feats=False)
     # 2 下巴成 U 字型：横线扫到下半张脸，沿下唇描出 U
     if 172.60 <= t < 174.25:
@@ -1174,14 +1175,18 @@ def scene_stage(cv, t):
     if not (ST_IN[0] <= t < T_ZHEXIE + 0.40):
         return cv
     so = eio(prog(t, *ST_IN))
-    if t < FT_IN[1] + 0.02:
+    if t < PUSH[1] + 0.02:
         cv = cv * (1 - so) + stage_img(t) * so
-    if t >= FT_IN[0]:
-        fo = eio(prog(t, *FT_IN))
-        cv = cv * (1 - fo) + kq_full(kq_src(t)) * fo if fo < 1 else kq_full(kq_src(t))
-        cv = np.ascontiguousarray(cv, np.float32)
-    if t < 172.0:
+    if t < 172.0 and t < PUSH[1] + 0.02:
         formula_part(cv, t)
+    if t >= PUSH[0] + 0.10:                                                # 素材从剪影里透出来，剪影推满画面
+        if t >= PUSH[1]:
+            cv = kq_full(kq_src(t))
+        else:
+            fo = eio(prog(t, PUSH[0] + 0.10, PUSH[0] + 0.40))
+            k = (sil_mask(t) * fo)[..., None]
+            cv = cv * (1 - k) + kq_full(kq_src(t)) * k
+        cv = np.ascontiguousarray(cv, np.float32)
     if FT_IN[0] - 0.4 <= t < TRI[1] + 0.1:
         rules_part(cv, t)
     weiren_part(cv, t)

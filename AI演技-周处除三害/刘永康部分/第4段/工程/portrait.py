@@ -3,8 +3,10 @@
 st: draw(0..1 画出进度) / lit {"eye","lip","brow"} / breath(像素) / op。"""
 import math
 import numpy as np, cv2
-import render as R
-from render import (W, H, L, place, draw_line, partial, clamp, prog, eo, eio, eback, AMBER, CREAM, dot)
+import sys
+R = sys.modules["render"] if "render" in sys.modules else sys.modules["__main__"]   # 由 render.py 延迟导入
+W, H, L, place, draw_line, partial, clamp, prog, eo, eio, eback, AMBER, CREAM, dot = (
+    getattr(R, n) for n in "W H L place draw_line partial clamp prog eo eio eback AMBER CREAM dot".split())
 
 GOLD_HI = np.array([1.00, 0.80, 0.45], np.float32)
 GOLD = np.array([0.94, 0.62, 0.26], np.float32)
@@ -48,6 +50,7 @@ def taper(pts, w0, w1, wm=None):
 def _box(pts, pad):
     x0, y0 = np.floor(pts.min(0)).astype(int) - pad
     x1, y1 = np.ceil(pts.max(0)).astype(int) + pad
+    x0, y0 = max(x0, -pad), max(y0, -pad); x1, y1 = min(x1, W + pad), min(y1, H + pad)      # 只算画面内
     return x0, y0, max(2, x1 - x0), max(2, y1 - y0)
 
 
@@ -131,7 +134,8 @@ def draw_A(cv, t, st):
     # 圆盘：从中心长出来
     dqa = eo(prog(dq, 0.0, 0.55))
     R0 = 0.70 * s * dqa
-    if R0 > 2:
+    dop = st.get("disc_op", 1.0)
+    if R0 > 2 and dop > 0.003 and R0 < 1400:
         dc = c + np.array([-0.04 * s, -0.02 * s])
         Rr = int(R0) + 4
         yy, xx = np.mgrid[-Rr:Rr, -Rr:Rr].astype(np.float32)
@@ -144,8 +148,8 @@ def draw_A(cv, t, st):
         rng = np.random.default_rng(5)
         col = col * (0.94 + 0.06 * rng.random(m.shape, dtype=np.float32))[..., None]
         glow = cv2.GaussianBlur(m, (0, 0), 26) * 0.55
-        put_mask(cv, glow, int(dc[0] - Rr), int(dc[1] - Rr), GOLD, op * 0.5)
-        place(cv, L(col.astype(np.float32) * m[..., None], m), int(dc[0] - Rr), int(dc[1] - Rr), op=op)
+        put_mask(cv, glow, int(dc[0] - Rr), int(dc[1] - Rr), GOLD, op * 0.5 * dop)
+        place(cv, L(col.astype(np.float32) * m[..., None], m), int(dc[0] - Rr), int(dc[1] - Rr), op=op * dop)
     # 剪影：从下往上“升”出来
     sq = eio(prog(dq, 0.25, 0.85))
     if sq > 0:
@@ -156,8 +160,19 @@ def draw_A(cv, t, st):
         m = m * np.clip((900 - yy) / 90, 0, 1)                             # 胸口往下渐隐，不进字幕区
         put_mask(cv, m, x0, y0, INK, op * sq)
         # 轮廓边上一圈细亮边
-        draw_line(cv, xf(crs(PROFILE, 8))[:22 * 8] + np.array([0, 40 * (1 - sq)]), 2, GOLD_HI, op * sq * 0.35, glow=0.2)
-    return _features_profile(cv, t, xf, st, dark=True)
+        if s < 1200:
+            draw_line(cv, xf(crs(PROFILE, 8))[:22 * 8] + np.array([0, 40 * (1 - sq)]), 2, GOLD_HI, op * sq * 0.35 * st.get("feat_op", 1.0), glow=0.2)
+    if st.get("feat_op", 1.0) <= 0.003:
+        return anchors_profile(xf, s, br)
+    return _features_profile(cv, t, xf, dict(st, op=op * st.get("feat_op", 1.0)), dark=True)
+
+
+def anchors_profile(xf, s, br=0.0):
+    lp = xf(crs(PROFILE, 8)[LIP_I[0] * 8:LIP_I[1] * 8])
+    bp = xf(crs(P_BROW, 8))
+    ch = xf(np.array([P_CHEST]))[0] - np.array([0, br])
+    return {"brow": bp[len(bp) // 2], "eye": xf(np.array([P_EYE]))[0] + np.array([0.075 * s, 0]),
+            "mouth": lp[len(lp) // 2] + np.array([0.06 * s, 0]), "chest": ch + np.array([0.2 * s, -0.06 * s])}
 
 
 def _features_profile(cv, t, xf, st, dark):
