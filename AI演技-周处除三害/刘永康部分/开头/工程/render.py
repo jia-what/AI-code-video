@@ -526,12 +526,19 @@ PAPER_COL = np.array([236, 226, 192], np.float32) / 255
 INK_D = np.array([30, 25, 20], np.float32) / 255
 INK_G = np.array([92, 84, 72], np.float32) / 255
 HL = np.array([242, 160, 52], np.float32) / 255
-SK_DOC = [("title", "专业演员级演技SKILL.md"), ("sub", "工作流程"),
-          ("step", "第 1 步：读剧本，提取信息"), ("item", "人物、处境、关系和冲突，这一步只给自己看"), ("item", "理解这场戏的动机：他此刻最在乎什么"),
-          ("step", "第 2 步：推导心理过程"), ("item", "每个节拍：他为什么有这种情绪？"), ("item", "下一秒又意识到了什么？"),
-          ("step", "第 3 步：设计表演"), ("item", "面部表演 × 肢体表演 × 克制 × 递进"), ("item", "眼神 = 情绪 + 视线　嘴巴 = 情绪 + 微动作")]
-SK_STYLE = {"title": (SERIF, 100, INK_D, 132), "sub": (SANS, 42, INK_G, 70), "step": (SERIF, 66, INK_D, 88), "item": (SANS, 42, INK_G, 54)}
-SK_X, SK_Y = 190, 80
+# 第7版：内容换成用户给的 SKILL.md（人物演技提示词写作）。左栏核心理念、克制原则，右栏工作流程五步；三个标题依次刷荧光笔。
+SK_DOC = [("title", "专业演员级演技SKILL.md"), ("sub", "人物演技提示词写作：把一段短剧本，写成 AI 视频的人物表演提示词"),
+          ("step", "核心理念"), ("item", "先想心，再写脸，最后写身体"), ("item", "情绪是叠加的，不是切换的"),
+          ("item", "AI 默认演过头，一切微表情都要克制"),
+          ("step", "克制原则（最重要）"), ("item", "默认小幅度：微微、轻轻、一点点"), ("item", "一个时刻只让一两个部位动"),
+          ("item", "复合情绪直接点名，不拆脸来写"),
+          ("col", ""),
+          ("step", "工作流程"), ("item", "第 1 步：读剧本，提取信息"), ("item", "第 2 步：推导心理过程"),
+          ("item", "第 3 步：定全局表演设定"), ("item", "第 4 步：逐节拍写"), ("item", "第 5 步：自检")]
+SK_STYLE = {"title": (SERIF, 100, INK_D, 126), "sub": (SANS, 44, INK_G, 88), "step": (SERIF, 66, INK_D, 86), "item": (SANS, 46, INK_G, 56)}
+SK_COL_X = 1080                                 # 右栏
+SK_GAP = 30                                     # 两组之间多空一点
+SK_X, SK_Y = 190, 56
 
 
 @functools.lru_cache(maxsize=1)
@@ -568,10 +575,20 @@ def paper_doc():
     from PIL import Image, ImageDraw
     S = 2
     rows, y = [], SK_Y
+    xb, y_col, last = SK_X, None, None
     for kind, s_ in SK_DOC:
+        if kind == "col":                                              # 换到右栏，从第一个标题那一行开始
+            xb, y, last = SK_COL_X, y_col, None
+            continue
+        if kind == "step":
+            if y_col is None:
+                y_col = y
+            if last == "item":
+                y += SK_GAP
+        last = kind
         font, size, col, lh = SK_STYLE[kind]
         f = fnt(font, size * S)
-        x = SK_X + (30 if kind == "item" else 0)
+        x = xb + (30 if kind == "item" else 0)
         txt = ("· " + s_) if kind == "item" else s_
         tw = int(f.getlength(txt) / S) + 8
         im = Image.new("L", ((tw + 20) * S, int(size * 1.5) * S), 0)

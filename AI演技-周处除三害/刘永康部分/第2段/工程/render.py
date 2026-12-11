@@ -541,10 +541,7 @@ def marker(cv, P, part, t0, t, lit, label, rect, op=1.0):
     k = 1 + 0.22 * (1 - eo(p)); cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
     box = (cx - (cx - x0) * k, cy - (cy - y0) * k, cx + (x1 - cx) * k, cy + (y1 - cy) * k)
     brk(cv, box, p, col, 30, 4, op * eo(p) * 0.95, glow=0.3 if lit else 0.0)
-    q = eio(prog(t, t0 + 0.10, t0 + 0.50))
-    if q > 0:
-        for poly in polys:
-            draw_line(cv, partial(poly, q), 3, col, op * 0.85, glow=0.25 if lit else 0.0)
+    # 第5版：不再在五官上描轮廓线（挡表情），只留四角框和文字
     lay = tag(label, lit, 52)
     if part == "mouth":
         ty = y1 + 18

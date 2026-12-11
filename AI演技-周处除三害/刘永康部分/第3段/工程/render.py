@@ -1053,7 +1053,7 @@ def render_range(a, b, out):
 
 
 def preview_audio(video, dst, a=T0, b=T1):
-    """口播在 v5.G1_AT / v5.G2_AT 停住（插静音），停顿里放原片的“十九八七”“六五”；最后四秒原片声压低垫在口播下面。
+    """口播在 v5.G1_AT / v5.G2_AT 停住（插静音）。停顿里只有画面在播原片，数数声由用户后期自己加。
     a, b 是成片时间（只预览一段时用）。"""
     vo = os.path.join(ROOT, "我的部分音频.wav")
     g1, g2 = v5.G1_AT, v5.G2_AT
@@ -1063,14 +1063,8 @@ def preview_audio(video, dst, a=T0, b=T1):
           "[p0]aresample=48000,aformat=channel_layouts=stereo[q0];[p1]aresample=48000,aformat=channel_layouts=stereo[q1];"
           "[p2]aresample=48000,aformat=channel_layouts=stereo[q2];"
           "[q0][s1][q1][s2][q2]concat=n=5:v=0:a=1[vo];")
-    film = [(1.82, 5.05, g1, 1.0), (6.44, 8.40, g2 + v5.G1, 1.0), (8.40, 14.83, g2 + v5.G1 + v5.G2, 0.30)]
-    for i, (s0, s1, at, vol) in enumerate(film):
-        d = int(round((at - T0) * 1000))
-        fc += (f"[2:a]atrim={s0}:{s1},asetpts=N/SR/TB,aresample=48000,aformat=channel_layouts=stereo,"
-               f"afade=t=in:d=0.04,afade=t=out:st={s1 - s0 - 0.06}:d=0.06,volume={vol},adelay={d}|{d}[f{i}];")
-    fc += (f"[vo][f0][f1][f2]amix=inputs=4:normalize=0:duration=first,"
-           f"atrim={a - T0}:{b - T0},asetpts=N/SR/TB[aout]")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", video, "-i", vo, "-i", P_CD, "-filter_complex", fc,
+    fc += f"[vo]atrim={a - T0}:{b - T0},asetpts=N/SR/TB[aout]"     # 倒计时原片的数数声由用户后期自己加
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", video, "-i", vo, "-filter_complex", fc,
                     "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", dst],
                    check=True)
 
