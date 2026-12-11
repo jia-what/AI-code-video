@@ -24,6 +24,8 @@ from r2 import (W, H, FPS, L, place, place_c, put_text, draw_panel, cover, rr_fi
                 text_wipe, place_rot, partial, brk, view, rgba, scaled, RED, GREY_L)
 
 ROOT = r1.ROOT
+SERIF_B = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"
+NAVY = np.array([0.036, 0.040, 0.056], np.float32)
 T0, T1 = 131.90, 180.42
 GAP_AT, GAP = 156.42, 5.0                      # “答案是嘴巴！”之后留 5 秒黑屏
 NFR = int(round((T1 - T0 + GAP) * FPS))
@@ -319,396 +321,504 @@ def scene_zm(cv, t):
             put_text(cv, ch, ZM_COL2, 470 + i * 162, 150, AMBER, SERIF, anchor="mm", op=oq * o, s_=kk, glow=0.35)
 
 
-# =================================================================== ②③ 135.9–150.3 哭的程度 + 复合情绪（眼泪量杯）
-CRY_BOX = (70, 116, 1152, 648)
-DROP_C = (1395, 200, 790, 170)                       # 泪滴：中线 x、尖顶 y、底 y、圆半径
-LVL = [0.28, 0.58, 0.88]
-LVL_NAME = ["哽咽", "回想着落泪", "伤心大哭"]
-LVL_T = [T_GY, T_HX, T_DK]
-LAB_X = 1590
-LAYERS = [("几分不可置信", 0.00, 0.30, T_JIFEN, np.array([0.80, 0.77, 0.70], np.float32)),
-          ("少许期待", 0.30, 0.42, T_SHAOXU, np.array([0.98, 0.84, 0.52], np.float32)),
-          ("最终落泪", 0.42, 0.90, T_ZUIZHONG, AMBER)]
-
-
-@functools.lru_cache(maxsize=1)
-def drop_geo():
-    cx, ty, by, R = DROP_C
-    cy = by - R
-    hh = by - ty + 40
-    w = 2 * R + 40
-    yy, xx = np.mgrid[0:hh, 0:w].astype(np.float32)
-    X = xx - w / 2; Y = yy + ty - 20
-    # 泪滴：下半是圆，上半收成尖
-    hw = np.where(Y >= cy, np.sqrt(np.maximum(R ** 2 - (Y - cy) ** 2, 0)),
-                  R * np.clip((Y - ty) / (cy - ty), 0, 1) ** 1.35)
-    sd = np.abs(X) - hw                                      # 粗略的有符号距离（横向）
-    inside = np.clip(0.5 - sd, 0, 1) * (Y >= ty - 1) * (Y <= by + 1)
-    ring = np.clip(1 - np.abs(sd) / 3.2, 0, 1) * (Y >= ty - 3) * (Y <= by + 3)
-    # 底部圆弧的描边（横向距离在底部不准，补一圈）
-    rr = np.sqrt(X ** 2 + (Y - cy) ** 2)
-    ring = np.maximum(ring, np.clip(1 - np.abs(rr - R) / 3.2, 0, 1) * (Y >= cy))
-    inside = np.where(Y >= cy, np.clip(0.5 - (rr - R), 0, 1), inside)
-    return inside.astype(np.float32), ring.astype(np.float32), int(cx - w / 2), int(ty - 20), Y
-
-
-def lvl_y(f):
-    cx, ty, by, R = DROP_C
-    return by - f * (by - ty)
-
-
-def cry_level(t):
-    """单一液面（第②段）。"""
-    f = 0.0
-    for k, tt in enumerate(LVL_T):
-        q = eback(prog(t, tt, tt + 0.40), 1.2)
-        f = lerp(f, LVL[k], q) if q > 0 else f
-    q = eio(prog(t, T_KONGZHI, T_KONGZHI + 0.70))                    # 控制住：降回第一档
-    f = lerp(f, LVL[0], q)
-    f *= 1 - eio(prog(t, T_HAINENG - 0.05, T_HAINENG + 0.40))         # 复合情绪前倒空
-    return f
-
-
-def draw_drop(cv, t, op):
-    inside, ring, X0, Y0, Y = drop_geo()
-    hh, w = inside.shape
-    xs = np.arange(w, dtype=np.float32)
-    P = np.zeros((hh, w, 3), np.float32); A = np.zeros((hh, w), np.float32)
-    # 玻璃底色
-    A += inside * 0.35; P += inside[..., None] * np.array([0.08, 0.075, 0.07], np.float32) * 0.35
-    def fill(f0, f1, col, wav):
-        if f1 - f0 < 1e-3:
-            return
-        ytop = lvl_y(f1) + wav * np.sin(xs / 38 + t * 5.0)[None, :]
-        ybot = lvl_y(f0) + (wav * np.sin(xs / 38 + t * 5.0)[None, :] if f0 > 0.001 else 0)
-        m = np.clip(Y - ytop + 0.5, 0, 1) * np.clip(ybot - Y + 0.5, 0, 1) * inside
-        # 液面一道亮边
-        edge = np.exp(-((Y - ytop) / 2.5) ** 2) * inside
-        nonlocal P, A
-        P = P * (1 - m[..., None]) + m[..., None] * col * 0.92 + edge[..., None] * np.array([1, 0.95, 0.85], np.float32) * 0.5
-        A = np.maximum(A, m * 0.95)
-    if t < T_HAINENG + 0.4:
-        f = cry_level(t)
-        slosh = 5 * math.exp(-max(0, t - max([x for x in LVL_T + [T_KONGZHI] if x <= t] or [0])) * 2.5)
-        fill(0, f, AMBER, 3 + slosh)
-    else:
-        for (nm, a, b, tt, col) in LAYERS:
-            q = eo(prog(t, tt, tt + 0.45))
-            if q > 0:
-                fill(a, a + (b - a) * q, col, 3)
-    P = P * (1 - ring[..., None]) + ring[..., None] * AMBER; A = np.maximum(A, ring)
-    g = cv2.GaussianBlur(ring, (0, 0), 6) * 0.35
-    P = P + AMBER * g[..., None] * (1 - A[..., None]); A = A + g * (1 - A)
-    return L(P.astype(np.float32), A.astype(np.float32)), X0, Y0
-
-
-def cry_content(t):
-    """(片名, 源秒数) — 面板里该放什么。"""
-    if t < T_GY:
-        return "zm", 8.60
-    if t < T_HX:
-        return "gy", 1.0 + (t - T_GY)
-    if t < T_DK:
-        return "yt", 2.0 + (t - T_HX)
-    if t < T_KONGZHI:
-        return "dk", 0.40 + (t - T_DK)
-    if t < T_HAINENG:
-        return "gy", min(3.10, 0.6 + (t - T_KONGZHI))
-    return "fh", clamp(t - FH_IN, 0, 4.00)
-
-
-CAMS = {}
-
-
-def cam_for(k, box):
-    key = (k, box[2], box[3])
-    if key not in CAMS:
-        rng = {"zm": (4.6, 8.6), "gy": (0, 3.1), "yt": (1.8, 3.8), "dk": (0.3, 2.5), "fh": (0, 4.0)}[k]
-        frac = {"zm": 0.70, "gy": 0.66, "yt": 0.62, "dk": 0.64, "fh": 0.70}[k]
-        CAMS[key] = face_cam(k, rng[0], rng[1], box[2], box[3], face_frac=frac, dy=0.04)
-    return CAMS[key]
-
-
-def cry_box(t):
-    """②③ 面板位置；④ 开始放大居中。"""
-    q = eio(prog(t, T_DAN, T_DAN + 0.55))
-    a = CRY_BOX; b = (190, 60, 1540, 790)
-    return tuple(lerp(a[i], b[i], q) for i in range(4))
-
-
-def scene_cry(cv, t):
-    if t < 135.86 or t >= T_ZB_END:
-        return
-    op_p = 1.0 if t >= T_GY else 0.0                                    # 哽咽之前面板空着（炸毛片已退场）
-    k, s = cry_content(t)
-    if t >= T_DAN:
-        k, s = "fh", 4.0
-    box = cry_box(t)
-    if op_p > 0:
-        bw, bh = int(round(box[2])), int(round(box[3]))
-        if t >= T_DAN:
-            cam = zoom_cam(t, bw, bh)
-        else:
-            cam = cam_for(k, CRY_BOX)
-        img = cam.img(clip(k, s) if t < T_DAN else clip_still("fh", 4.0))
-        # 换片：0.14 秒叠化
-        for tt, kk_prev, sp in [(T_HX, "gy", T_HX - T_GY + 1.0), (T_DK, "yt", 2.0 + T_DK - T_HX), (T_KONGZHI, "dk", 0.4 + T_KONGZHI - T_DK),
-                                (T_HAINENG, "gy", 3.10)]:
-            q = prog(t, tt, tt + 0.14)
-            if 0 < q < 1:
-                prev = cam_for(kk_prev, CRY_BOX).img(clip_still(kk_prev, round(sp, 2)))
-                img = prev * (1 - q) + img * q
-        sl = eo(prog(t, T_GY, T_GY + 0.30))
-        flash = math.exp(-max(0, t - max([x for x in [T_GY, T_HX, T_DK, T_KONGZHI, T_HAINENG] if x <= t] or [0])) * 6)
-        panel(cv, img, (box[0] - 120 * (1 - sl), box[1], box[2], box[3]), op=sl, amber=0.9 * flash)
-        # 微表情：放大镜看他脸
-        if T_WBQ <= t < T_HAINENG + 0.1:
-            magnifier_wbq(cv, t, cam, box)
-    # 泪滴
-    op_d = eo(prog(t, T_KU, T_KU + 0.40)) * (1 - eio(prog(t, T_DAN, T_DAN + 0.35)))
-    if op_d > 0:
-        lay, X0, Y0 = draw_drop(cv, t, op_d)
-        dy = -520 * (1 - eback(prog(t, T_KU, T_KU + 0.45), 1.4)) + 0
-        dx = 300 * eio(prog(t, T_DAN, T_DAN + 0.35)) + (W / 2 - DROP_C[0]) * (1 - eio(prog(t, T_GY - 0.05, T_GY + 0.35)))
-        place(cv, lay, X0 + dx, Y0 + dy, op=op_d)
-        cry_labels(cv, t, dx, op_d)
-
-
-def cry_labels(cv, t, dx, op):
-    cx = DROP_C[0] + dx
-    if t < T_HAINENG + 0.2:
-        q = eo(prog(t, T_CHENGDU, T_CHENGDU + 0.35))
-        cur = cry_level(t)
-        fade = 1 - eio(prog(t, T_HAINENG - 0.05, T_HAINENG + 0.25))
-        for k in range(3):
-            qk = eo(prog(t, T_CHENGDU + 0.08 * k, T_CHENGDU + 0.08 * k + 0.35))
-            if qk <= 0:
-                continue
-            y = lvl_y(LVL[k])
-            lit = (LVL_T[k] <= t) and abs(cur - LVL[k]) < 0.06 and t < T_HAINENG
-            col = AMBER if lit else GREY_L
-            draw_line(cv, [(cx + drop_halfw(y) + 8, y), (LAB_X - 18 + dx, y)], 3, col, op * qk * fade)
-            put_text(cv, LVL_NAME[k], LAB_X + dx + 30 * (1 - qk), y - 34, 56, col, SANSB, op=op * qk * fade,
-                     glow=0.25 if lit else 0)
-        # 控制住：泪滴里一个往下压的箭头；“幅度”：尖顶上方出胶囊
-        qa = eo(prog(t, T_KONGZHI, T_KONGZHI + 0.45)) * fade
-        if qa > 0:
-            ya, yb = lvl_y(LVL[2]) + 10, lvl_y(LVL[0]) - 26
-            yb_ = lerp(ya, yb, qa)
-            draw_line(cv, [(cx, ya), (cx, yb_)], 6, CREAM, op * qa, glow=0.2)
-            draw_line(cv, [(cx - 22, yb_ - 24), (cx, yb_), (cx + 22, yb_ - 24)], 6, CREAM, op * qa, glow=0.2)
-        o, k_ = stamp(t, T_FUDU, 0.22, 0.25)
-        if o > 0:
-            pill(cv, "控制幅度", cx, DROP_C[1] - 70, lit=True, size=56, op=op * o * fade, sc=k_)
-    else:
-        o, k_ = stamp(t, T_FUHE, 0.24, 0.2)
-        if o > 0:
-            pill(cv, "复合情绪", cx, DROP_C[1] - 70, lit=True, size=60, op=op * o, sc=k_)
-        for (nm, a, b, tt, col) in LAYERS:
-            q = eo(prog(t, tt, tt + 0.40))
-            if q <= 0:
-                continue
-            y = lvl_y((a + b) / 2)
-            draw_line(cv, [(cx + drop_halfw(y) + 8, y), (LAB_X - 18 + dx, y)], 3, col, op * q)
-            put_text(cv, nm, LAB_X + dx + 30 * (1 - q), y - 32, 52, col, SANSB, op=op * q)
-
-
-def drop_halfw(y):
-    cx, ty, by, R = DROP_C
-    cy = by - R
-    if y >= cy:
-        return math.sqrt(max(R ** 2 - (y - cy) ** 2, 0))
-    return R * clamp((y - ty) / (cy - ty)) ** 1.35
-
-
-def magnifier_wbq(cv, t, cam, box):
-    """“微表情”：放大镜贴到哽咽的嘴和眼睛中间，放大 2.2 倍。"""
-    q = eback(prog(t, T_WBQ, T_WBQ + 0.35), 1.3) * (1 - eio(prog(t, T_HAINENG - 0.1, T_HAINENG + 0.1)))
-    if q <= 0.01:
-        return
-    k, s = cry_content(t)
-    P = T4.at(k, s)
-    c_src = P[[13, 14, 61, 291, 2]].mean(0)                          # 嘴和鼻下之间
-    pc = cam.pt(c_src, box[0], box[1])
-    R = 150
-    z = 2.0
-    sub = Cam(c_src[0], c_src[1], cam.s * z, 2 * R, 2 * R).img(clip(k, s))
-    m = rr_fill(2 * R, 2 * R, R)
-    lens_c = (pc[0] + 260, pc[1] - 120)
-    draw_line(cv, [pc, lens_c], 3, AMBER, op=q * 0.9)
-    dot(cv, pc[0], pc[1], 7, AMBER, q)
-    sz = q
-    lay = L(sub * m[..., None], m)
-    place_c(cv, lay, lens_c[0], lens_c[1], sz)
-    ring = r1.rr_ring(2 * R, 2 * R, R, 5)
-    place_c(cv, L(ring[..., None] * AMBER, ring), lens_c[0], lens_c[1], sz)
-    pill(cv, "微表情", lens_c[0], lens_c[1] + R * sz + 40, lit=True, size=56, op=q)
-
-
-# =================================================================== ④ 150.0–156.2 五官轮盘 → 嘴巴
-FEAT = {"眉毛": [70, 63, 105, 66, 107, 336, 296, 334, 293, 300],
-        "眼睛": [33, 133, 159, 145, 263, 362, 386, 374],
-        "鼻子": [6, 197, 195, 5, 4, 98, 327, 2],
-        "嘴巴": [61, 291, 0, 17, 13, 14, 40, 270, 91, 321]}
-ROUL = ["眉毛", "鼻子", "嘴巴", "眉毛", "鼻子", "嘴巴"]
-ROUL_D = [0.30, 0.36, 0.42, 0.52, 0.64, 0.82]
-ROUL_T0 = T_ZUIBA - sum(ROUL_D)
-
-
-def zoom_cam(t, bw, bh):
-    """④：复合情绪最后一帧放大，脸占满面板。"""
-    c0 = cam_for("fh", CRY_BOX)
-    q = eio(prog(t, T_DAN, T_DAN + 0.55))
-    cx, cy, fh = face_box("fh", 3.9, 4.0)
-    s1 = bh * 0.86 / fh
-    s = lerp(c0.s * bw / CRY_BOX[2], s1, q)
-    zq = eio(prog(t, T_ZUIBA, T_ZUIBA + 0.40))
-    P = T4.at("fh", 4.0)
-    mc = P[FEAT["嘴巴"]].mean(0)
-    s *= 1 + 0.35 * zq
-    ccx = lerp(lerp(c0.cx, cx, q), mc[0], 0.6 * zq)
-    ccy = lerp(lerp(c0.cy, cy + 0.03 * bh / s1, q), mc[1], 0.6 * zq)
-    return Cam(ccx, ccy, s, bw, bh)
-
-
-def feat_box(cam, name, ox, oy, pad=22):
-    P = T4.at("fh", 4.0)
-    pts = cam.pt(P[FEAT[name]], ox, oy)
-    x0, y0 = pts.min(0) - pad; x1, y1 = pts.max(0) + pad
-    return np.array([x0, y0, x1, y1], np.float32)
-
-
-def scene_roulette(cv, t):
-    if not (T_DAN <= t < T_ZB_END):
-        return
-    box = cry_box(t)
-    bw, bh = int(round(box[2])), int(round(box[3]))
-    cam = zoom_cam(t, bw, bh)
-    ox, oy = box[0], box[1]
-    # 眼神戏：框住眼睛 + ✓
-    qe = prog(t, T_YSX - 0.05, T_YSX + 0.30)
-    if qe > 0:
-        b = feat_box(cam, "眼睛", ox, oy)
-        dim = 1 - eio(prog(t, T_WUGUAN - 0.05, T_WUGUAN + 0.30))
-        col = AMBER
-        brk(cv, tuple(b), qe, col, 34, 5, op=dim, glow=0.3)
-        o, k = stamp(t, T_YSX, 0.22, 0.25)
-        pill(cv, "眼神 ✓", b[2] + 110, b[1] - 10, lit=True, size=56, op=o * dim, sc=k)
-        o2, k2 = stamp(t, T_GOU, 0.22, 0.3)
-        if o2 > 0:
-            put_text(cv, "够了吗？", b[2] + 110, b[1] + 90, 72, CREAM, SERIF, anchor="mt", op=o2 * dim, s_=k2)
-    # 轮盘：一个框在五官间滑动，越来越慢，停在嘴巴
-    if t >= ROUL_T0 - 0.25:
-        ts = np.cumsum([0] + ROUL_D) + ROUL_T0
-        i = int(np.clip(np.searchsorted(ts, t, side="right") - 1, 0, len(ROUL)))
-        if t < ROUL_T0:
-            cur = feat_box(cam, ROUL[0], ox, oy); name = ROUL[0]; op = eo(prog(t, ROUL_T0 - 0.25, ROUL_T0))
-        elif i >= len(ROUL):
-            cur = feat_box(cam, "嘴巴", ox, oy); name = "嘴巴"; op = 1.0
-        else:
-            a = feat_box(cam, ROUL[i - 1] if i > 0 else ROUL[0], ox, oy)
-            b = feat_box(cam, ROUL[i], ox, oy)
-            q = eio(prog(t, ts[i], ts[i] + ROUL_D[i] * 0.75))
-            cur = a * (1 - q) + b * q; name = ROUL[i] if q > 0.5 else (ROUL[i - 1] if i > 0 else ROUL[0]); op = 1.0
-        landed = t >= T_ZUIBA
-        col = AMBER if landed else CREAM
-        brk(cv, tuple(cur), 1.0, col, 30 if not landed else 40, 5 if not landed else 7, op=op, glow=0.4 if landed else 0.15)
-        if not landed:
-            put_text(cv, name, (cur[0] + cur[2]) / 2, cur[3] + 18, 52, CREAM, SANSB, anchor="mt", op=op * 0.95)
-        else:
-            o, k = stamp(t, T_ZUIBA, 0.22, 0.35)
-            put_text(cv, "嘴巴！", cur[2] + 40, (cur[1] + cur[3]) / 2 - 75, 140, AMBER, SERIF, op=o, s_=k, glow=0.4)
-
-
-# =================================================================== ⑤ 156.3–164.5 嘴巴的微动作（放大镜）
-MZ_BOX = (70, 116, 1152, 648)
-LENS_C, LENS_R = (1545, 400), 230
+# =================================================================== ②③④⑤ 135.9–164.5 素材段（上一期的素材表现：铺满 + 压暗一侧 + 琥珀细线 + 衬线字）
 LIP_OUT = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146, 61]
 LIP_IN_UP = [78, 191, 80, 81, 82, 13, 312, 311, 310, 415, 308]
 LIP_IN_LO = [78, 95, 88, 178, 87, 14, 317, 402, 318, 324, 308]
 LIP_LOW = [61, 146, 91, 181, 84, 17, 314, 405, 321, 375, 291]
+EYE_L_IDX = [33, 246, 161, 160, 159, 158, 157, 173, 133, 155, 154, 153, 145, 144, 163, 7, 33]   # 画面左边那只眼
+EYE_R_IDX = [263, 466, 388, 387, 386, 385, 384, 398, 362, 382, 381, 380, 374, 373, 390, 249, 263]
 
 
-def mouth_content(t):
-    if t < 159.90:
-        return "gy", min(3.10, max(0.0, (t - GAP_AT) * 0.55))
-    if t < 162.90:
-        return "fh", 1.2 * (t - 159.90) / 3.0
-    return "fh", min(4.0, 1.2 + (t - 162.90))
+def fcam(k, cx, cy, s):
+    iw, ih = T4.CLIPS[k][2], T4.CLIPS[k][3]
+    s = max(s, W / iw, H / ih)
+    hw, hh = W / (2 * s), H / (2 * s)
+    return Cam(clamp(cx, hw, iw - hw), clamp(cy, hh, ih - hh), s, W, H)
+
+
+@functools.lru_cache(maxsize=8)
+def side_shade(side, x0, x1, kmax):
+    """一侧压暗的系数（0..kmax）：side='L' 从左边压到 x1 渐无；'R' 从 x0 往右越来越暗。"""
+    xx = np.arange(W, dtype=np.float32)
+    if side == "L":
+        k = np.clip((x1 - xx) / (x1 - x0), 0, 1) ** 1.2 * kmax
+    else:
+        k = np.clip((xx - x0) / (x1 - x0), 0, 1) ** 1.2 * kmax
+    return k[None, :, None]
+
+
+def shade(img, side, x0, x1, kmax, q=1.0):
+    if q <= 0:
+        return img
+    k = side_shade(side, x0, x1, kmax) * q
+    return img * (1 - k) + NAVY * k
+
+
+def full(cv, img, op):
+    if op >= 1:
+        cv[:] = img
+    elif op > 0:
+        cv[:] = cv * (1 - op) + img * op
+
+
+def bez(p0, p1, p2, n=40):
+    u = np.linspace(0, 1, n)[:, None]
+    p0, p1, p2 = (np.asarray(p, np.float32) for p in (p0, p1, p2))
+    return (1 - u) ** 2 * p0 + 2 * (1 - u) * u * p1 + u ** 2 * p2
+
+
+def path_len(pts):
+    pts = np.asarray(pts, np.float32)
+    return np.concatenate([[0], np.cumsum(np.linalg.norm(np.diff(pts, axis=0), axis=1))])
+
+
+def path_at(pts, d):
+    pts = np.asarray(pts, np.float32)
+    cl = path_len(pts)
+    d = clamp(d, 0, cl[-1])
+    i = int(np.clip(np.searchsorted(cl, d) - 1, 0, len(pts) - 2))
+    u = (d - cl[i]) / max(cl[i + 1] - cl[i], 1e-6)
+    return pts[i] * (1 - u) + pts[i + 1] * u
+
+
+def path_cut(pts, d0, d1):
+    """路径上 d0..d1 这一段。"""
+    pts = np.asarray(pts, np.float32)
+    cl = path_len(pts)
+    out = [path_at(pts, d0)]
+    for j in range(len(pts)):
+        if d0 < cl[j] < d1:
+            out.append(pts[j])
+    out.append(path_at(pts, d1))
+    return np.array(out)
+
+
+def flow(cv, pts, phase, op, col=AMBER, w=2.5, dash=0.22, glow=0.3):
+    """沿曲线流动的一段段细线（气流）。phase 增大 → 往终点流。越靠近终点越淡。"""
+    pts = np.asarray(pts, np.float32)
+    n = len(pts)
+    for j in range(n - 1):
+        u = j / (n - 1)
+        v = (u - phase) % 0.5
+        if v < dash * 0.5:
+            a = math.sin(math.pi * u) ** 0.7 * (1 - u * 0.4)
+            draw_line(cv, [pts[j], pts[j + 1]], w, col, op=op * a, glow=glow)
+
+
+def chars_col(cv, s, x, y0, size, col, t0, step, op=1.0, font=SERIF_B, glow=0.0, gapf=1.06):
+    """竖排逐字出：第 i 个字在 t0 + i*step 出。返回列底 y。"""
+    chars_v(cv, s, x, y0, size, col, [t0 + i * step for i in range(len(s))], op=op, font=font, glow=glow, gapf=gapf)
+    n = sum(1 for i in range(len(s)) if _T[0] >= t0 + i * step)                 # 已经出来的字（引号跟着走）
+    return y0 + max(n, 1) * size * gapf
+
+
+def quote_marks(cv, x, y0, y1, w, q, op):
+    """竖排提示词外的一对直角引号：右上 ┐、左下 └。"""
+    if q <= 0:
+        return
+    a = 30 * eo(q)
+    x0, x1 = x - w / 2 - 14, x + w / 2 + 14
+    draw_line(cv, [(x1 - a, y0 - 14), (x1, y0 - 14), (x1, y0 - 14 + a)], 3, AMBER, op=op * q)
+    draw_line(cv, [(x0, y1 + 6 - a), (x0, y1 + 6), (x0 + a, y1 + 6)], 3, AMBER, op=op * q)
+
+
+# ------------------------------------------------------------------ ② 哭的程度：泪滴落地 → 三级台阶
+STEP_X = [90, 230, 400, 570, 740]
+STEP_Y = [820, 700, 540, 380]
+LVL_NAME = ["哽咽", "回想着落泪", "伤心大哭"]
+LVL_T = [T_GY, T_HX, T_DK]
+TEAR_X = 960
+STAIR = np.array([(90, 820), (230, 820), (230, 700), (400, 700), (400, 540), (570, 540), (570, 380), (740, 380)], np.float32)
+STAIR_CL = path_len(STAIR)
+TREAD_D = [STAIR_CL[2] + 85, STAIR_CL[4] + 85, STAIR_CL[6] + 85]       # 三级台阶中点（沿路径的长度）
+CEIL_Y = 625
+
+
+def cry_clip(t):
+    if t < T_HX:
+        return "gy", 1.0 + (t - T_GY), T_GY
+    if t < T_DK:
+        return "yt", 2.0 + (t - T_HX), T_HX
+    if t < T_KONGZHI:
+        return "dk", 0.40 + (t - T_DK), T_DK
+    return "gy", min(3.10, 0.6 + (t - T_KONGZHI)), T_KONGZHI
+
+
+def cry_cam(t, k, t_in):
+    cx, cy, fh = face_box(k, *{"gy": (0, 3.1), "yt": (1.8, 3.8), "dk": (0.3, 2.5)}[k])
+    s = 1.02 + 0.05 * eo(prog(t, t_in, t_in + 1.6))
+    c = fcam(k, 0, cy, s)                                   # cx 取最小：人物尽量靠右，左边留给台阶
+    zq = eio(prog(t, T_WBQ - 0.06, T_WBQ + 0.40))           # 微表情：推近到眼睛和嘴之间
+    if zq > 0:
+        P = T4.at(k, clamp(t - t_in + 0.6, 0, 3.1))
+        m = (P[[33, 263, 61, 291]].mean(0))
+        c = fcam(k, lerp(c.cx, m[0] - 120, zq), lerp(c.cy, m[1], zq), lerp(c.s, 1.75, zq))
+    return c
+
+
+def marker_d(t):
+    """台阶上的光点（沿路径的长度）。"""
+    pts = [(T_GY, TREAD_D[0]), (T_HX, TREAD_D[1]), (T_DK, TREAD_D[2]), (T_KONGZHI, TREAD_D[0])]
+    d = TREAD_D[0]
+    for i, (tt, dd) in enumerate(pts):
+        if t >= tt:
+            prev = pts[i - 1][1] if i > 0 else TREAD_D[0]
+            d = lerp(prev, dd, eio(prog(t, tt, tt + (0.45 if i == 3 else 0.30))))
+    return d
+
+
+def stairs(cv, t, op):
+    # 泪滴：“哭”出现，落地，摔成一条线
+    q0 = prog(t, T_KU - 0.04, T_KU + 0.22)
+    land = T_KU + 0.62
+    if q0 > 0 and t < land + 0.05:
+        g = clamp((t - T_KU - 0.12) / (land - T_KU - 0.12))
+        y = lerp(200, STEP_Y[0] - 70, g * g)
+        r = 40 * eback(q0, 1.6)
+        th = np.linspace(0, 2 * math.pi, 48)
+        st = 1 + 0.25 * g * g
+        pts = np.stack([TEAR_X + r * np.sin(th) * np.sin(th / 2) ** 0.9 * 1.1 / st ** 0.5, y + r * 1.75 * st * -np.cos(th)], -1)
+        draw_line(cv, list(map(tuple, pts)), 3.5, AMBER, op=op, glow=0.45)
+    sp = eo(prog(t, land, land + 0.40))                       # 落地摔开成底线
+    if sp > 0:
+        a = lerp(TEAR_X, STEP_X[0], sp)
+        b = lerp(TEAR_X + 60 * sp, STEP_X[1], eio(prog(t, T_CHENGDU - 0.1, T_CHENGDU + 0.45)))
+        base_hi = 1 - eo(prog(t, T_CHENGDU, T_CHENGDU + 0.3))
+        draw_line(cv, [(a, STEP_Y[0]), (b, STEP_Y[0])], 3.5, AMBER, op=op * (0.55 + 0.45 * base_hi), glow=0.3)
+        rq = prog(t, land, land + 0.5)                         # 一圈小水波
+        if 0 < rq < 1:
+            for k_ in (1, 2):
+                rr = 55 * k_ * eo(rq)
+                draw_line(cv, list(map(tuple, bez((TEAR_X - rr, STEP_Y[0]), (TEAR_X, STEP_Y[0] - 22 * (1 - rq)), (TEAR_X + rr, STEP_Y[0]), 16))),
+                          2, AMBER, op=op * (1 - rq) * 0.8)
+    # 台阶长出来
+    dq = eio(prog(t, T_CHENGDU, T_CHENGDU + 0.65))
+    if dq <= 0:
+        return
+    dmax = STAIR_CL[1] + (STAIR_CL[-1] - STAIR_CL[1]) * dq
+    has_m = t >= T_GY - 0.02
+    md = marker_d(t) if has_m else 0.0
+    ceil_q = eio(prog(t, T_KONGZHI, T_KONGZHI + 0.45))
+    # 暗的整条 + 亮的到光点为止
+    draw_line(cv, list(map(tuple, path_cut(STAIR, 0, dmax))), 3, CREAM, op=op * 0.38)
+    if has_m:
+        mq = eo(prog(t, T_GY - 0.02, T_GY + 0.25))
+        draw_line(cv, list(map(tuple, path_cut(STAIR, 0, min(md, dmax)))), 4.5, AMBER, op=op * mq, glow=0.45)
+        p = path_at(STAIR, md)
+        dot(cv, p[0], p[1] - 0.5, 9 + 3 * math.sin(t * 9), AMBER, op * mq)
+        dot(cv, p[0], p[1] - 0.5, 4, CREAM, op * mq)
+    # 台阶下面的字
+    cur = int(np.argmin([abs(md - d) for d in TREAD_D])) if has_m else -1
+    for i, name in enumerate(LVL_NAME):
+        lq = eo(prog(t, T_CHENGDU + 0.15 + 0.16 * i, T_CHENGDU + 0.45 + 0.16 * i))
+        if lq <= 0:
+            continue
+        x = STEP_X[i + 1] + 14; y = STEP_Y[i + 1] + 16
+        lit = has_m and i == cur and abs(md - TREAD_D[i]) < 20
+        dimc = 1 - 0.55 * ceil_q * (i > 0)
+        o, k_ = stamp(t, LVL_T[i], 0.20, 0.18) if lit else (1.0, 1.0)
+        put_text(cv, name, x, y, 58 if lit else 52, AMBER if lit else GREY_L, SERIF_B, op=op * lq * dimc * (o if lit else 1),
+                 s_=k_, glow=0.3 if lit else 0)
+    # 控制住：一条虚线从上面压下来，压在第一级上面
+    if ceil_q > 0:
+        y = lerp(STEP_Y[3] - 60, CEIL_Y, ceil_q)
+        dashed(cv, (STEP_X[0] - 10, y), (STEP_X[4] + 20, y), 1.0, AMBER, 3, op=op * ceil_q, glow=0.25, phase=t * 0.6)
+        aq = eo(prog(t, T_FUDU - 0.04, T_FUDU + 0.35))            # 幅度：底线到虚线之间一根双箭头
+        if aq > 0:
+            x = 160; y0, y1 = STEP_Y[0] - 6, CEIL_Y + 6
+            ym = (y0 + y1) / 2; hl = (y0 - y1) / 2 * aq
+            draw_line(cv, [(x, ym - hl), (x, ym + hl)], 3, AMBER, op=op * aq)
+            for yy, sg in ((ym - hl, 1), (ym + hl, -1)):
+                draw_line(cv, [(x - 10, yy + 14 * sg), (x, yy), (x + 10, yy + 14 * sg)], 3, AMBER, op=op * aq)
+            o, k_ = stamp(t, T_FUDU, 0.22, 0.22)
+            put_text(cv, "控制幅度", STEP_X[0], CEIL_Y - 84, 64, AMBER, SERIF_B, op=op * o, s_=k_, glow=0.3)
+
+
+def cry_part(cv, t):
+    """135.9–144.5：泪滴 → 台阶；哽咽/回想着落泪/伤心大哭 素材铺满，人物在右；控制幅度；微表情。"""
+    op_st = 1 - eio(prog(t, T_WBQ - 0.20, T_WBQ + 0.10))
+    if t >= T_GY - 0.06:
+        k, s, t_in = cry_clip(t)
+        cam = cry_cam(t, k, t_in)
+        img = sharpen(cam.img(clip(k, s)), 0.25)
+        for tt in (T_HX, T_DK, T_KONGZHI):                              # 换片：0.14 秒叠化
+            q = prog(t, tt, tt + 0.14)
+            if 0 < q < 1:
+                k0, s0, ti0 = cry_clip(tt - 1e-3)
+                img = cry_cam(tt - 1e-3, k0, ti0).img(clip_still(k0, round(s0, 2))) * (1 - q) + img * q
+        zq = eio(prog(t, T_WBQ - 0.06, T_WBQ + 0.40))
+        img = shade(img, "L", 0, 1080, 0.93, 1 - 0.45 * zq)
+        fo = eo(prog(t, T_GY - 0.06, T_GY + 0.22))
+        full(cv, img, fo * (1 - eio(prog(t, T_HAINENG - 0.02, T_HAINENG + 0.22))))
+        # 微表情：细线描出嘴唇和眼睛，左边大字
+        if zq > 0 and t < T_HAINENG + 0.2:
+            oq = 1 - eio(prog(t, T_HAINENG - 0.10, T_HAINENG + 0.15))
+            P = cam.pt(T4.at(k, s))
+            dq = eio(prog(t, T_WBQ + 0.10, T_WBQ + 0.50))
+            for idx in (LIP_OUT, EYE_L_IDX, EYE_R_IDX):
+                draw_line(cv, list(map(tuple, partial(P[idx], dq))), 3, AMBER, op=oq * 0.9, glow=0.35)
+            o, k_ = stamp(t, T_WBQ + 0.05, 0.22, 0.25)
+            put_text(cv, "微表情", 110, 330, 140, AMBER, SERIF, op=o * oq, s_=k_, glow=0.35)
+    if op_st > 0:
+        stairs(cv, t, op_st)
+    # 开场：右边竖排“写哭”，“程度”
+    if t < T_GY + 0.3:
+        _T[0] = t
+        o = 1 - eio(prog(t, T_GY - 0.12, T_GY + 0.15))
+        chars_v(cv, "写哭", 1420, 180, 150, CREAM, [136.20, T_KU], op=o, font=SERIF)
+        chars_v(cv, "程度", 1230, 340, 150, AMBER, [T_CHENGDU, T_CHENGDU + 0.24], op=o, font=SERIF, glow=0.3)
+
+
+# ------------------------------------------------------------------ ③ 复合情绪：三根细线从字牵到眼睛
+CX_LAB = [("几分不可置信", T_JIFEN, CREAM), ("少许期待", T_SHAOXU, CREAM), ("最终伤心落泪", T_ZUIZHONG, AMBER)]
+CX_Y = [330, 450, 570]
+
+
+def fh_src(t):
+    return clamp(t - FH_IN, 0, 4.0)
+
+
+def fh_img(src):
+    return clip("fh", src) if src < 3.99 else clip_still("fh", 4.0)
+
+
+def fh_cam(t):
+    """复合情绪 → 眼神戏推近 → 嘴巴。"""
+    s = lerp(1.50, 1.58, eio(prog(t, T_HAINENG, T_DAN)))
+    cx, cy = 640.0, 360.0
+    q = eio(prog(t, T_DAN, T_DAN + 0.65))
+    s = lerp(s, 2.55, q); cx = lerp(cx, 690.0, q); cy = lerp(cy, 340.0, q)
+    zq = eio(prog(t, T_ZUIBA, T_ZUIBA + 0.40))
+    if zq > 0:
+        s = lerp(s, 3.6, zq); cx = lerp(cx, 650.0, zq); cy = lerp(cy, 420.0, zq)
+    return fcam("fh", cx, cy, s)
+
+
+def eye_pt(P):
+    return P[[33, 133, 159, 145]].mean(0)
+
+
+def fuhe_part(cv, t):
+    """144.4–150.0：复合情绪。"""
+    op = eo(prog(t, T_HAINENG - 0.02, T_HAINENG + 0.22))
+    src = fh_src(t)
+    cam = fh_cam(t)
+    img = sharpen(cam.img(fh_img(src)), 0.25)
+    img = shade(img, "L", 0, 1000, 0.93)
+    full(cv, img, op)
+    if t >= T_DAN + 0.25:
+        return cam, src
+    o_all = 1 - eio(prog(t, T_DAN - 0.10, T_DAN + 0.20))
+    P = cam.pt(T4.at("fh", src))
+    E = eye_pt(P)
+    fr = eio(prog(t, T_FUHE, T_FUHE + 0.50))
+    if fr > 0:
+        text_wipe(cv, "复合情绪", 110, 120, 104, CREAM, fr, SERIF, op=o_all)
+        hl = eo(prog(t, T_FUHE + 0.25, T_FUHE + 0.65))
+        draw_line(cv, [(112, 262), (112 + 420 * hl, 262)], 3, AMBER, op=o_all * 0.9)
+    for i, (s_, tt, col) in enumerate(CX_LAB):
+        q = eio(prog(t, tt, tt + 0.40))
+        if q <= 0:
+            continue
+        later = [CX_LAB[j][1] for j in range(i + 1, 3)]
+        dim = 1 - 0.40 * (eo(prog(t, later[0], later[0] + 0.3)) if later else 0)
+        size = 64 if col is AMBER else 56
+        text_wipe(cv, s_, 110, CX_Y[i], size, col, q, SERIF_B, op=o_all * dim)
+        x0 = 110 + _w(s_, size, SERIF_B) + 22; y0 = CX_Y[i] + size * 0.62
+        lq = eio(prog(t, tt + 0.18, tt + 0.62))
+        if lq > 0:
+            ctrl = ((x0 + E[0]) / 2, y0)
+            pts = bez((x0, y0), ctrl, (E[0] - 18, E[1]), 36)
+            draw_line(cv, list(map(tuple, partial(pts, lq))), 2.5, AMBER if col is AMBER else CREAM, op=o_all * dim * 0.9,
+                      glow=0.3 if col is AMBER else 0.1)
+            dot(cv, x0, y0, 5, AMBER, o_all * dim)
+    # 三根线汇在眼睛上：一圈小光
+    if t >= T_JIFEN + 0.6:
+        ring = eo(prog(t, T_JIFEN + 0.6, T_JIFEN + 0.9))
+        pulse = 1 + 0.25 * math.exp(-max(0, t - T_ZUIZHONG - 0.6) * 5) * (t > T_ZUIZHONG + 0.6)
+        r = 30 * pulse
+        th = np.linspace(0, 2 * math.pi, 40)
+        draw_line(cv, list(map(tuple, np.stack([E[0] + r * np.cos(th), E[1] + r * 0.62 * np.sin(th)], -1))), 2.5, AMBER,
+                  op=o_all * ring * 0.9, glow=0.4)
+    return cam, src
+
+
+# ------------------------------------------------------------------ ④ 光有眼神戏够了吗 → 五官从上往下数 → 嘴巴！
+FACE_ROWS = [("眉毛", [105, 66, 107, 55, 65, 52], 152.56), ("眼睛", [33, 133, 159, 145], 153.10),
+             ("鼻子", [4, 5, 195], 153.66), ("嘴巴", [61, 291, 13, 14, 0, 17], T_ZUIBA)]
+ROW_LX = 120
+
+
+def scan_y(t, ys):
+    """扫描线的 y：眉 → 眼 → 鼻，然后在鼻和嘴之间磨蹭，最后落到嘴上。"""
+    if t < FACE_ROWS[1][2]:
+        return lerp(ys[0] - 60, ys[0], eo(prog(t, FACE_ROWS[0][2] - 0.25, FACE_ROWS[0][2])))
+    if t < FACE_ROWS[2][2]:
+        return lerp(ys[0], ys[1], eio(prog(t, FACE_ROWS[1][2] - 0.22, FACE_ROWS[1][2])))
+    if t < T_ZUIBA - 0.30:
+        y = lerp(ys[1], ys[2], eio(prog(t, FACE_ROWS[2][2] - 0.22, FACE_ROWS[2][2])))
+        # 往下磨蹭：越来越慢
+        u = prog(t, FACE_ROWS[2][2] + 0.2, T_ZUIBA - 0.30)
+        return y + (ys[3] - ys[2]) * 0.55 * (1 - (1 - u) ** 2.2)
+    return lerp(ys[2] + (ys[3] - ys[2]) * 0.55, ys[3], eback(prog(t, T_ZUIBA - 0.30, T_ZUIBA), 1.4))
+
+
+def eyes_part(cv, t, cam, src):
+    if t < T_DAN or t >= T_ZB_END:
+        return
+    P = cam.pt(T4.at("fh", src))
+    E = eye_pt(P)
+    # 眼神戏：一道光从左边射进眼睛
+    bq = eio(prog(t, T_YSX - 0.05, T_YSX + 0.35))
+    bo = 1 - eio(prog(t, T_WUGUAN - 0.10, T_WUGUAN + 0.25))
+    if bq > 0 and bo > 0:
+        x1 = lerp(0, E[0] - 16, bq)
+        for w_, a_ in ((10, 0.18), (4, 0.55), (2, 1.0)):
+            draw_line(cv, [(0, E[1]), (x1, E[1])], w_, AMBER if w_ > 2 else CREAM, op=bo * a_, glow=0.5 if w_ == 10 else 0.2)
+        if bq >= 1:
+            dot(cv, E[0], E[1], 10 + 2 * math.sin(t * 10), AMBER, bo * 0.85)
+        fr = eio(prog(t, T_YSX, T_YSX + 0.40))
+        text_wipe(cv, "眼神戏", ROW_LX, E[1] - 120, 72, CREAM, fr, SERIF_B, op=bo)
+        o, k_ = stamp(t, T_GOU, 0.24, 0.22)
+        if o > 0:
+            put_text(cv, "够了吗？", ROW_LX, E[1] + 44, 120, CREAM, SERIF, op=o * bo, s_=k_)
+    # 五官从上往下数
+    if t >= FACE_ROWS[0][2] - 0.3:
+        ys = [float(P[idx][:, 1].mean()) for _, idx, _ in FACE_ROWS]
+        sy = scan_y(t, ys)
+        landed = t >= T_ZUIBA
+        so = eo(prog(t, FACE_ROWS[0][2] - 0.3, FACE_ROWS[0][2])) * (1 - eio(prog(t, T_ZUIBA + 0.05, T_ZUIBA + 0.35)))
+        if so > 0:
+            draw_line(cv, [(ROW_LX + 150, sy), (W - 60, sy)], 2, AMBER, op=so * 0.55, glow=0.25)
+        for i, (name, idx, tt) in enumerate(FACE_ROWS):
+            q = eo(prog(t, tt - 0.05, tt + 0.25))
+            if q <= 0:
+                continue
+            fp = P[idx].mean(0)
+            y = ys[i]
+            mouth = name == "嘴巴"
+            if mouth:
+                o, k_ = stamp(t, T_ZUIBA, 0.22, 0.35)
+                put_text(cv, "嘴巴！", ROW_LX, y - 92, 150, AMBER, SERIF, op=o, s_=k_, glow=0.45)
+                lq = eio(prog(t, T_ZUIBA + 0.05, T_ZUIBA + 0.40))
+                draw_line(cv, list(map(tuple, partial(P[LIP_OUT], lq))), 4, AMBER, op=0.95, glow=0.5)
+                continue
+            fade = 1 - 0.55 * eo(prog(t, tt + 0.35, tt + 0.6))
+            fade *= 1 - eio(prog(t, T_ZUIBA, T_ZUIBA + 0.3))
+            col = AMBER if t < tt + 0.45 else GREY_L
+            put_text(cv, name, ROW_LX, y - 34, 60, col, SERIF_B, op=q * fade)
+            lx0 = ROW_LX + 140
+            lx1 = lerp(lx0, fp[0] - 26, eio(prog(t, tt, tt + 0.30)))
+            draw_line(cv, [(lx0, y), (lx1, y)], 2, col, op=q * fade * 0.8)
+            dot(cv, lx1, y, 5, col, q * fade)
+
+
+def scene_cry(cv, t):
+    if t < 135.70 or t >= T_ZB_END:
+        return
+    if t < T_HAINENG + 0.25:
+        cry_part(cv, t)
+    if t >= T_HAINENG - 0.05:
+        cam, src = fuhe_part(cv, t)
+        eyes_part(cv, t, cam, src)
+
+
+def scene_roulette(cv, t):
+    return                                                  # 合进 scene_cry 的 eyes_part 了
+
+
+# ------------------------------------------------------------------ ⑤ 156.4–164.5 嘴巴的微动作：嘴部特写铺满 + 右侧竖排提示词
+MC_X, MC_Y = 760, 560                                       # 嘴在画面上的位置
+COL_A, COL_B, COL_C = 1800, 1640, 1500
+T_SHX = 156.62                                              # “伤心”
+T_JX1, T_JX2 = 157.72, 161.22                              # “就写”
+
+
+def mouth_cam(k, s, t, t_in, s0, s1):
+    P = T4.at(k, s)
+    m = P[[61, 291, 13, 14]].mean(0)
+    sc = lerp(s0, s1, eo(prog(t, t_in, t_in + 2.5)))
+    return fcam(k, m[0] + (W / 2 - MC_X) / sc, m[1] + (H / 2 - MC_Y) / sc, sc)
 
 
 def scene_mouth(cv, t):
     if not (GAP_AT <= t < T_JIA + 0.10):
         return
-    k, s = mouth_content(t)
-    cam = cam_for(k, MZ_BOX)
     q_in = eo(prog(t, GAP_AT, GAP_AT + 0.40))
     q_out = eio(prog(t, T_JIA - 0.22, T_JIA + 0.08))
-    img = cam.img(clip(k, s))
-    qs = prog(t, 159.90, 160.04)
-    if 0 < qs < 1:
-        p0 = cam_for("gy", MZ_BOX).img(clip_still("gy", round(min(3.1, (159.90 - GAP_AT) * 0.55), 2)))
-        img = p0 * (1 - qs) + img * qs
-    op = q_in * (1 - q_out)
-    yoff = 40 * (1 - q_in) + 80 * q_out
-    box = (MZ_BOX[0], MZ_BOX[1] + yoff, MZ_BOX[2], MZ_BOX[3])
-    panel(cv, img, box, op=op)
-    # 放大镜
-    P = T4.at(k, s)
-    mc = P[LIP_OUT].mean(0)
-    mw = float(np.ptp(P[LIP_OUT][:, 0]))
-    z = (LENS_R * 2 * 0.62) / mw
-    lc = Cam(mc[0], mc[1] - 0.06 * mw, z, 2 * LENS_R, 2 * LENS_R)
-    sub = lc.img(clip(k, s))
-    ql = eback(prog(t, GAP_AT + 0.15, GAP_AT + 0.55), 1.3) * (1 - q_out)
-    if ql > 0.01:
-        R = LENS_R
-        # 嘴唇描线（抿住：整圈；倒吸：下唇加亮）
-        m = rr_fill(2 * R, 2 * R, R)
-        place_c(cv, L(sub * m[..., None], m), LENS_C[0], LENS_C[1] + yoff, ql, op)
-        lo = eo(prog(t, T_MCQ - 0.1, T_MCQ + 0.4)) if t < 159.90 else eo(prog(t, T_WWZK - 0.1, T_WWZK + 0.4))
-        if lo > 0:
-            pts_out = lc.pt(P[LIP_OUT]); pts_out = (pts_out - R) * ql + np.array([LENS_C[0], LENS_C[1] + yoff])
-            draw_line(cv, partial(pts_out, lo), 3, AMBER, op * 0.85, glow=0.3)
-            if t >= 159.90:
-                ql2 = eo(prog(t, T_XCQC - 0.05, T_XCQC + 0.30))
-                if ql2 > 0:
-                    pl = lc.pt(P[LIP_LOW]); pl = (pl - R) * ql + np.array([LENS_C[0], LENS_C[1] + yoff])
-                    draw_line(cv, partial(pl, ql2), 7, AMBER, op, glow=0.6)
-        ring = r1.rr_ring(2 * R, 2 * R, R, 5)
-        place_c(cv, L(ring[..., None] * AMBER, ring), LENS_C[0], LENS_C[1] + yoff, ql, op)
-        # 引线：面板上的嘴 → 放大镜
-        pm = cam.pt(mc, box[0], box[1])
-        ang = math.atan2(pm[1] - (LENS_C[1] + yoff), pm[0] - LENS_C[0])
-        edge = (LENS_C[0] + math.cos(ang) * R * ql, LENS_C[1] + yoff + math.sin(ang) * R * ql)
-        draw_line(cv, [pm, edge], 3, AMBER, op * 0.8 * ql)
-        dot(cv, pm[0], pm[1], 7, AMBER, op * ql)
-    # 标题胶囊 + 提示词
-    if t < 159.90:
-        o, k_ = stamp(t, T_MIN, 0.22, 0.2)
-        if o > 0:
-            pill(cv, "伤心 · 抿嘴", LENS_C[0], 105 + yoff, lit=True, size=56, op=o * op * (1 - eio(prog(t, 159.75, 159.95))), sc=k_)
-        fr = eio(prog(t, T_MCQ, T_MCQ + 0.65))
-        if fr > 0:
-            text_wipe(cv, "嘴唇轻轻抿住", LENS_C[0] - 228, 690 + yoff, 76, AMBER, fr,
-                      op=op * (1 - eio(prog(t, 159.75, 159.95))))
+    A = t < 159.90
+    if A:
+        k, s = "gy", min(3.10, max(0.0, (t - GAP_AT) * 0.55))
+        cam = mouth_cam(k, 1.6, t, GAP_AT, 1.80, 1.95)
     else:
-        o, k_ = stamp(t, T_DXY, 0.22, 0.2)
-        if o > 0:
-            pill(cv, "倒吸一口气", LENS_C[0], 105 + yoff, lit=True, size=56, op=o * op, sc=k_)
-        f1 = eio(prog(t, T_ZC2, T_ZC2 + 1.05))
-        if f1 > 0:
-            text_wipe(cv, "嘴唇无声地微微张开，", LENS_C[0] - 300, 676 + yoff, 60, CREAM, f1, op=op)
-        f2 = eio(prog(t, T_XCQC, T_XCQC + 0.45))
-        if f2 > 0:
-            text_wipe(cv, "下唇轻颤", LENS_C[0] - 300, 762 + yoff, 76, AMBER, f2, op=op)
+        k, s = "fh", min(4.0, 1.2 * (t - 159.90) / 3.0) if t < 162.90 else min(4.0, 1.2 + (t - 162.90))
+        cam = mouth_cam(k, 1.0, t, 159.90, 2.90, 3.10)
+    img = sharpen(cam.img(clip(k, s)), 0.35)
+    qs = prog(t, 159.90, 160.12)
+    if 0 < qs < 1:
+        s0 = round(min(3.1, (159.90 - GAP_AT) * 0.55), 2)
+        p0 = mouth_cam("gy", 1.6, 159.899, GAP_AT, 1.80, 1.95).img(clip_still("gy", s0))
+        img = shade(p0, "R", 1150, 1560, 0.88) * (1 - qs) + shade(img, "R", 1150, 1560, 0.88) * qs
+    else:
+        img = shade(img, "R", 1150, 1560, 0.88)
+    op = q_in * (1 - q_out)
+    full(cv, img, op)
+    P = cam.pt(T4.at(k, s))
+    _T[0] = t
+    if A:
+        oa = op * (1 - eio(prog(t, 159.70, 159.95)))
+        # 抿嘴：唇缝一道金线
+        lq = eio(prog(t, T_MCQ - 0.05, T_MCQ + 0.50))
+        if lq > 0:
+            draw_line(cv, list(map(tuple, partial(P[LIP_IN_UP], lq))), 4, AMBER, op=oa, glow=0.45)
+            draw_line(cv, list(map(tuple, partial(P[LIP_OUT], lq))), 2, CREAM, op=oa * 0.45)
+        chars_col(cv, "伤心", COL_A, 140, 52, GREY_L, T_SHX, 0.12, op=oa, font=SANSB)
+        for i, ch in enumerate("抿嘴"):
+            o, k_ = stamp(t, T_MIN + 0.10 * i, 0.20, 0.25)
+            if o > 0:
+                put_text(cv, ch, COL_A, 262 + i * 148, 140, AMBER, SERIF, anchor="mt", op=o * oa, s_=k_, glow=0.35)
+        chars_col(cv, "就写", COL_B, 128, 52, GREY_L, T_JX1, 0.12, op=oa, font=SANSB)
+        yb = chars_col(cv, "嘴唇轻轻抿住", COL_B, 290, 80, CREAM, T_MCQ, 0.22, op=oa, font=SERIF_B)
+        quote_marks(cv, COL_B, 290, yb, 80, prog(t, T_MCQ, T_MCQ + 0.6), oa)
+    else:
+        ob = op
+        # 倒吸一口气：几缕气流吸进嘴里
+        fq = eo(prog(t, T_DXY - 0.25, T_DXY + 0.15)) * (1 - eio(prog(t, T_ZC2 + 0.3, T_ZC2 + 0.9)))
+        if fq > 0:
+            mc = P[[13, 14]].mean(0)
+            tip = (P[61][0] + 6, (P[13][1] + P[14][1]) / 2)              # 画面左边那个嘴角
+            for j, (y0, bend) in enumerate(((-210, -150), (-40, -20), (150, 120))):
+                p0 = (70, mc[1] + y0); p2 = tip
+                pts = bez(p0, ((p0[0] + p2[0]) / 2, mc[1] + bend), p2, 60)
+                col = CREAM if j == 1 else AMBER
+                draw_line(cv, list(map(tuple, pts)), 1.6, col, op=ob * fq * 0.30)
+                flow(cv, pts, (t - T_DXY) * 0.85 + j * 0.19, ob * fq, col, 3.5, dash=0.30, glow=0.45)
+        # 微微张开 → 下唇轻颤
+        lq = eio(prog(t, T_WWZK - 0.05, T_WWZK + 0.45))
+        if lq > 0:
+            draw_line(cv, list(map(tuple, partial(P[LIP_OUT], lq))), 2, CREAM, op=ob * 0.55)
+        tq = eo(prog(t, T_XCQC - 0.05, T_XCQC + 0.25))
+        if tq > 0:
+            jit = np.array([0, 3.5 * math.sin(t * 2 * math.pi * 9)], np.float32)
+            draw_line(cv, list(map(tuple, partial(P[LIP_LOW] + jit, tq))), 5, AMBER, op=ob, glow=0.55)
+        chars_col(cv, "倒吸一口气", COL_A, 140, 110, AMBER, 160.18, 0.15, op=ob, font=SERIF, glow=0.3)
+        chars_col(cv, "就写", COL_B, 128, 52, GREY_L, T_JX2, 0.12, op=ob, font=SANSB)
+        yb = chars_col(cv, "嘴唇无声地微微张开", COL_B, 276, 64, CREAM, T_ZC2, 0.18, op=ob, font=SERIF_B)
+        yc = chars_col(cv, "下唇轻颤", COL_C, 276, 84, AMBER, T_XCQC, 0.18, op=ob, font=SERIF_B, glow=0.25)
+        qm = prog(t, T_ZC2, T_ZC2 + 0.6)
+        if qm > 0:
+            x0, x1 = COL_C - 42 - 14, COL_B + 32 + 14
+            y1 = yb if t < T_XCQC else max(yb, yc)
+            a = 30 * eo(qm)
+            draw_line(cv, [(x1 - a, 262), (x1, 262), (x1, 262 + a)], 3, AMBER, op=ob * qm)
+            xl = x0 if t >= T_XCQC else COL_B - 32 - 14
+            draw_line(cv, [(xl, y1 + 6 - a), (xl, y1 + 6), (xl + a, y1 + 6)], 3, AMBER, op=ob * qm)
 
 
 # =================================================================== ⑥⑦ 164.3–177.5 舞台：线稿脸 → 微表情公式 → 反向限制 → 伪人
 # 参照上一期没有素材时的插画段落（暗底 + 暖光锥 + 颗粒 + 发光线稿 + 衬线字逐字出），
 # 以及上一期“伪人”那段的素材表现（素材铺满全屏、琥珀细线标注、竖排大字、三联竖条 + 抖动金线、暗浪淹没）。
-SERIF_B = "/usr/share/fonts/opentype/noto/NotoSerifCJK-Bold.ttc"
-NAVY = np.array([0.036, 0.040, 0.056], np.float32)
 LINE = np.array([0.94, 0.88, 0.77], np.float32)        # 线稿暖白
 LIPC = np.array([0.78, 0.22, 0.17], np.float32)        # 插画唇色
 WARM = np.array([0.95, 0.62, 0.28], np.float32)        # 光锥
@@ -1392,7 +1502,7 @@ def vo_time(o):
 
 
 def frame_vo(t):
-    cv = background(t).copy()
+    cv = stage_img(t).copy()
     scene_zm(cv, t)
     scene_cry(cv, t)
     scene_roulette(cv, t)
