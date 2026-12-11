@@ -634,36 +634,226 @@ def paper_frame(t):
     return cv2.warpAffine(cv, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT101)
 
 
+# ---- 第7版：一整份 SKILL.md 做成一大长条纸，从画面底下升上来、一路往上滚（看着内容很多，不求读完）
+SKILL_MD = os.path.join(HERE, "专业级演技SKILL.md")
+ST_W = 1500                                     # 长条宽度（居中，两边露灰场）
+ST_X = (W - ST_W) // 2
+ST_PAD = 100
+ST_STY = {  # 字体、字号、颜色、行距倍数、段前距
+    "title": (SERIF, 104, INK_D, 1.22, 0), "h1": (SANS, 48, INK_G, 1.4, 6),
+    "h2": (SERIF, 72, INK_D, 1.30, 64), "h3": (SERIF, 56, INK_D, 1.35, 34),
+    "p": (SANS, 40, INK_G, 1.58, 14), "li": (SANS, 40, INK_G, 1.58, 4), "code": (SANS, 36, INK_G, 1.55, 0),
+}
+BOLD_FONT = SANSB
+
+
+def _md_blocks():
+    """把 SKILL.md 拆成 (类型, 文本, 缩进)。去掉英文的 frontmatter（name/description），标题用“专业演员级演技SKILL.md”。"""
+    lines = open(SKILL_MD, encoding="utf-8").read().splitlines()
+    if lines and lines[0].strip() == "---":
+        k = lines.index("---", 1); lines = lines[k + 1:]
+    out = [("title", "专业演员级演技SKILL.md", 0)]
+    code = False
+    for ln in lines:
+        st = ln.strip()
+        if st.startswith("```"):
+            code = not code
+            out.append(("codeedge", "", 0))
+            continue
+        if code:
+            out.append(("code", ln, 0)); continue
+        if not st:
+            continue
+        if st.startswith("### "):
+            out.append(("h3", st[4:], 0))
+        elif st.startswith("## "):
+            out.append(("h2", st[3:], 0))
+        elif st.startswith("# "):
+            out.append(("h1", st[2:], 0))
+        elif st.startswith("- "):
+            ind = (len(ln) - len(ln.lstrip())) // 2
+            out.append(("li", "·  " + st[2:], 1 + ind))
+        elif st[:2].rstrip(".").isdigit() and st[1:3].startswith(". "):
+            out.append(("li", st, 1))
+        else:
+            out.append(("p", st, 0))
+    return out
+
+
+def _runs(s_):
+    """**粗体** → [(文字, 是否粗体)]；去掉反引号。"""
+    s_ = s_.replace("`", "")
+    parts = s_.split("**")
+    return [(t_, i % 2 == 1) for i, t_ in enumerate(parts) if t_]
+
+
+def _wrap(runs, size, path, maxw):
+    fr, fb = fnt(path, size), fnt(BOLD_FONT if path == SANS else path, size)
+    lines, cur, w = [], [], 0.0
+    for txt, bold in runs:
+        f = fb if bold else fr
+        for ch in txt:
+            cw = f.getlength(ch)
+            if w + cw > maxw and cur:
+                lines.append(cur); cur, w = [], 0.0
+                if ch == " ":
+                    continue
+            if cur and cur[-1][1] == bold:
+                cur[-1] = (cur[-1][0] + ch, bold)
+            else:
+                cur.append((ch, bold))
+            w += cw
+    if cur:
+        lines.append(cur)
+    return lines
+
+
+@functools.lru_cache(maxsize=1)
+def strip_img():
+    """返回 (长条 uint8 RGB, 标题下划线 (x, y, w))。"""
+    from PIL import Image, ImageDraw
+    items, y = [], ST_PAD
+    hl = []
+    code_box = None
+    for kind, s_, ind in _md_blocks():
+        if kind == "codeedge":
+            if code_box is None:
+                code_box = [y + 4]
+            else:
+                hl.append(("box", code_box[0], y + 4)); code_box = None
+            y += 22
+            continue
+        font, size, col, lh, before = ST_STY[kind]
+        y += before
+        x0 = ST_PAD + ind * 40 + (40 if kind == "code" else 0)
+        lines = _wrap(_runs(s_), size, font, ST_W - x0 - ST_PAD)
+        for k, ln in enumerate(lines):
+            xi = x0 + (52 if (kind == "li" and k > 0) else 0)
+            items.append((xi, y, ln, font, size, col))
+            if kind in ("h2", "title") and k == 0:
+                tw = sum(fnt(font, size).getlength(t_) for t_, _ in ln)
+                hl.append(("hl" if kind == "h2" else "ul", xi, y, tw, size))
+            y += int(size * lh)
+    Ht = y + ST_PAD
+    ink = Image.new("L", (ST_W, Ht), 0); d = ImageDraw.Draw(ink)
+    cols = np.zeros((Ht, ST_W, 3), np.float32)
+    colmap = Image.new("L", (ST_W, Ht), 0); dc = ImageDraw.Draw(colmap)
+    for xi, yi, ln, font, size, col in items:
+        x = xi
+        for txt, bold in ln:
+            f = fnt(BOLD_FONT if (bold and font == SANS) else font, size)
+            shade = 0 if (col is INK_D or bold) else 255
+            d.text((x, yi + size * 0.08), txt, font=f, fill=255)
+            dc.text((x, yi + size * 0.08), txt, font=f, fill=shade)
+            x += f.getlength(txt)
+    a = np.asarray(ink, np.float32) / 255
+    g = np.asarray(colmap, np.float32)[..., None] / 255
+    inkcol = INK_D * (1 - g) + INK_G * g
+    # 纸
+    rng = np.random.default_rng(5)
+    lo = cv2.resize(cv2.GaussianBlur(rng.standard_normal((Ht // 8 + 1, ST_W // 8 + 1)).astype(np.float32), (0, 0), 6),
+                    (ST_W, Ht)) * 9.0
+    fine = cv2.GaussianBlur(rng.standard_normal((Ht, ST_W)).astype(np.float32), (0, 0), 0.8) * 0.5
+    paper = np.clip(PAPER_COL[None, None, :] * (1 + (lo + fine) * 0.022)[..., None], 0, 1)
+    xx = np.arange(ST_W, dtype=np.float32)
+    paper *= (1 - 0.07 * ((xx - ST_W / 2) / (ST_W / 2)) ** 2)[None, :, None]
+    ul = None
+    for h_ in hl:
+        if h_[0] == "box":
+            _, y0, y1 = h_
+            paper[y0:y1, ST_PAD:ST_W - ST_PAD] *= np.float32([0.93, 0.91, 0.86])
+        elif h_[0] == "hl":                                           # 二级标题：荧光笔（已经刷好）
+            _, xi, yi, tw, size = h_
+            hh, ww = int(size * 1.18), int(tw + 26)
+            m = _ragged(ww, hh, 31 + yi % 97, 4.5)
+            y0, x0 = int(yi + size * 0.30), int(xi - 14)
+            paper[y0:y0 + hh, x0:x0 + ww] *= 1 - m[..., None] * (1 - HL) * 0.92
+        else:
+            _, xi, yi, tw, size = h_
+            ul = (int(xi - 6), int(yi + size * 1.22), int(tw + 8))
+    rough = 0.80 + 0.20 * cv2.GaussianBlur(rng.random(a.shape).astype(np.float32), (0, 0), 0.9)
+    a = a * rough
+    img = paper * (1 - a[..., None]) + inkcol * a[..., None]
+    return (np.clip(img, 0, 1) * 255 + 0.5).astype(np.uint8), ul
+
+
+# 滚动：31.06 从底下升上来 → 标题停一下（“专业演员级演技 skill”）→ 越滚越快 → 最后加速，纸尾巴从下往上走掉，露出灰场
+ST_T0, ST_RISE, ST_HOLD = 31.06, 31.42, 31.86
+ST_END = 34.02
+
+
+def _st_speed(t):
+    """往上滚的速度（像素/秒），ST_HOLD 以后。"""
+    u = clamp((t - ST_HOLD) / 0.75); u = u * u * (3 - 2 * u)
+    w = clamp((t - 33.62) / 0.26); w = w * w * (3 - 2 * w)
+    return 80 + 1720 * u + 3800 * w
+
+
+@functools.lru_cache(maxsize=1)
+def _st_table():
+    ts = np.linspace(ST_HOLD, ST_END + 0.05, 2000)
+    v = np.array([_st_speed(x) for x in ts])
+    d = np.concatenate([[0], np.cumsum((v[1:] + v[:-1]) / 2 * np.diff(ts))])
+    return ts, d
+
+
+def st_top(t):
+    """长条顶边在屏幕上的 y。"""
+    if t < ST_RISE:
+        q = eo(prog(t, ST_T0, ST_RISE))
+        return lerp(H + 30, 64, q)
+    if t < ST_HOLD:
+        return lerp(64, 64 - 80 * (ST_HOLD - ST_RISE), (t - ST_RISE) / (ST_HOLD - ST_RISE))
+    ts, d = _st_table()
+    return 64 - 80 * (ST_HOLD - ST_RISE) - float(np.interp(t, ts, d))
+
+
+ST_LEN = int(-st_top(ST_END)) + 2                 # 长条总长：34.02 时尾巴正好走出画面顶
+
+
 def scene_skill(t):
-    if t < SK_IN[0] + 0.05 and CP0 <= t < CP1:
+    if t < ST_T0 + 0.05 and CP0 <= t < CP1:
         under = scene_couple(t)
     else:
         under = bg(t)
-    qi = prog(t, *SK_IN); qo = prog(t, *SK_OUT)
-    if qi <= 0:
+    if t < ST_T0 or t >= ST_END:
         return under
-    pf = paper_frame(t)
-    e_in, e_out = eo(qi), eio(qo)
-    dy = H * (1 - e_in) - H * 1.05 * e_out
-    v = H * ((1 - eo(min(1, qi + 0.02))) - (1 - e_in)) + H * 1.05 * (eio(min(1, qo + 0.02)) - e_out)   # 每 0.02 进度的位移，估运动模糊
-    blur = int(min(80, abs(v) * 1.6))
-    if blur > 2:                                                      # 竖直方向运动模糊
-        k = np.ones((blur, 1), np.float32) / blur
-        pf = cv2.filter2D(pf, -1, k, borderType=cv2.BORDER_REPLICATE)
+    img, ul = strip_img()
+    y0 = st_top(t)
+    v = abs(st_top(t + 1 / 60) - y0)                                  # 这一帧的位移（像素）
     out = under.copy()
-    y0 = int(round(dy))
-    if y0 >= H or y0 <= -H:
+    yi = int(math.floor(y0))
+    a, b = max(0, yi), min(H, yi + ST_LEN)
+    if b <= a:
         return out
-    if y0 >= 0:
-        out[y0:] = pf[:H - y0]
-        sh = np.exp(-np.arange(min(60, y0), dtype=np.float32) / 18)[::-1] * 0.45         # 纸边投影
-        if len(sh):
-            out[y0 - len(sh):y0] *= (1 - sh)[:, None, None]
-    else:
-        out[:H + y0] = pf[-y0:]
-        sh = np.exp(-np.arange(min(60, H - (H + y0)), dtype=np.float32) / 18) * 0.45
-        n = min(len(sh), H - (H + y0))
-        out[H + y0:H + y0 + n] *= (1 - sh[:n])[:, None, None]
+    sa, sb = a - yi, b - yi
+    reps = int(max(0, sb - img.shape[0]))
+    sl = img[sa:min(sb, img.shape[0])]
+    if reps > 0:                                                      # 内容不够长时用空白纸补
+        sl = np.vstack([sl, np.repeat(img[-2:-1], reps, 0)])
+    sl = sl.astype(np.float32) / 255
+    if ul is not None:                                                # 标题下划线跟着口播刷出来
+        q = eio(prog(t, T_SK_LINE, T_SK_LINE + 0.30))
+        ux, uy, uw = ul
+        if q > 0 and sa <= uy < sb - 16:
+            m = _ragged(uw, 14, 11, 3.0).copy(); m[:, int(uw * q):] = 0
+            r0 = uy - sa
+            sl[r0:r0 + 14, ux:ux + uw] *= 1 - m[..., None] * (1 - HL) * 0.92
+    blur = int(min(40, v * 0.5))                                       # 180° 快门：模糊 = 半帧位移
+    if blur > 2:
+        k = np.ones((blur, 1), np.float32) / blur
+        sl = cv2.filter2D(sl, -1, k, borderType=cv2.BORDER_REPLICATE)
+    # 投影（左右两边 + 顶/尾）
+    sh_w = 44
+    xs = np.arange(sh_w, dtype=np.float32)
+    fall = np.exp(-xs / 14) * 0.42
+    out[a:b, ST_X - sh_w:ST_X] *= (1 - fall[::-1])[None, :, None]
+    out[a:b, ST_X + ST_W:ST_X + ST_W + sh_w] *= (1 - fall)[None, :, None]
+    if yi > 0:
+        n = min(50, yi); out[yi - n:yi, ST_X:ST_X + ST_W] *= (1 - np.exp(-np.arange(n, dtype=np.float32) / 16)[::-1] * 0.4)[:, None, None]
+    if b < H:
+        n = min(50, H - b); out[b:b + n, ST_X:ST_X + ST_W] *= (1 - np.exp(-np.arange(n, dtype=np.float32) / 16) * 0.4)[:, None, None]
+    out[a:b, ST_X:ST_X + ST_W] = sl
     return out
 
 
