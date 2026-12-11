@@ -556,7 +556,7 @@ def beat_see(cv, t):
 
 # ------------------------------------------------------------------ 112.8–131.9：层次感 —— 左边力度曲线（十 → 一），右边原片
 NUMS = "十九八七六五四三二一"
-CH_FULL = (170, 200, 1480, 600)        # 曲线区 x, y, w, h（数字标在下面）；第37句总结时放大回来
+CH_FULL = (170, 200, 1420, 600)        # 曲线区 x, y, w, h（数字标在下面）；第37句总结时放大回来
 CH_LEFT = (80, 200, 820, 520)
 # 每个数字的“力度”（0 底，1 顶）——按原片表演：十加重 → 九到六放慢、压着戏谑 → 最后四秒一路往上
 LEVEL = [0.45, 0.34, 0.30, 0.26, 0.24, 0.29, 0.38, 0.52, 0.67, 0.80]   # 顶点也压在“嘶吼”线下面：克制
@@ -573,6 +573,7 @@ PANEL_MAP = [
     [(T_ZUIHOU + 1.50, 12.00), (T_ZUIHOU + 4.32, 14.82)],                # 二、一，之后定格
 ]
 T_QXZY, T_KEZHI2, T_CENGCENG, T_BAOFA, T_SUOYOU, T_DIAOMAN = 126.70, 127.24, 127.90, 129.48, 130.51, 131.45
+STEP_T = [T_CENGCENG + j * 0.17 for j in range(5)]          # 五根力量柱依次砸上来
 T_SUM = T_QXZY                                                     # 第37句：小窗收走，曲线放大做总结
 
 
@@ -692,34 +693,49 @@ def beat_chart(cv, t):
                     draw_line(cv, [(lx + lay.w + 30, ly + lay.h / 2 - 22 * d_), (lx + lay.w + 74, ly + lay.h / 2 + 22 * d_)], 6, RED, o * sp)
     up = chart_up(t)
     # 第37句：胃口吊满 —— 曲线下面从左往右灌满
-    fq = eio(prog(t, T_SUOYOU, T_DIAOMAN + 0.15))
+    fq = prog(t, T_SUOYOU, T_DIAOMAN)                            # 液面从底部往上涨，带一道亮边
     if fq > 0 and up >= 9:
         sm = curve_pts(rect, t, 9.0)
-        xe = x + w * fq
-        poly = [p for p in sm if p[0] <= xe]
-        if len(poly) > 1:
-            base_y = y + h
-            pg = np.array(poly + [(poly[-1][0], base_y), (poly[0][0], base_y)], np.float32)
-            x0_, y0_ = pg.min(0) - 2; x1_, y1_ = pg.max(0) + 2
-            mm = np.zeros((int(y1_ - y0_) + 1, int(x1_ - x0_) + 1), np.float32)
-            cv2.fillPoly(mm, [((pg - [x0_, y0_]) * 16).astype(np.int32)], 1.0, cv2.LINE_AA, shift=4)
-            gy = np.linspace(1.0, 0.35, mm.shape[0], dtype=np.float32)[:, None]
-            a_ = mm * gy * 0.42
-            place(cv, L(np.ones(mm.shape + (3,), np.float32) * AMBER * a_[..., None], a_), x0_, y0_)
-    # 第37句：一层层往上推 —— 六到一之间的台阶
+        base_y = y + h
+        pg = np.array(list(sm) + [(sm[-1][0], base_y), (sm[0][0], base_y)], np.float32)
+        x0_, y0_ = pg.min(0) - 2; x1_, y1_ = pg.max(0) + 2
+        mm = np.zeros((int(y1_ - y0_) + 1, int(x1_ - x0_) + 1), np.float32)
+        cv2.fillPoly(mm, [((pg - [x0_, y0_]) * 16).astype(np.int32)], 1.0, cv2.LINE_AA, shift=4)
+        lvl_y = lerp(base_y, y1_ - (y1_ - y0_) * 1.02, eio(fq)) - y0_     # 液面（局部坐标）
+        yy_ = np.arange(mm.shape[0], dtype=np.float32)[:, None]
+        xx_ = np.arange(mm.shape[1], dtype=np.float32)[None, :]
+        wave = 8 * math.sin(t * 9) * np.sin(xx_ / 70 + t * 6) * (1 - fq)
+        below = np.clip((yy_ - (lvl_y + wave)) / 3, 0, 1)
+        edge = np.clip(1 - np.abs(yy_ - (lvl_y + wave)) / 5, 0, 1) * (fq < 1)
+        pulse = 1 + 0.6 * math.exp(-max(0.0, t - T_DIAOMAN) / 0.15) if t >= T_DIAOMAN else 1.0
+        gy = np.linspace(1.0, 0.4, mm.shape[0], dtype=np.float32)[:, None]
+        a_ = mm * (below * gy * 0.45 * pulse + edge * 0.9)
+        a_ = np.clip(a_, 0, 1)
+        place(cv, L(np.ones(mm.shape + (3,), np.float32) * AMBER * a_[..., None], a_), x0_, y0_)
+    # 第37句：一层层往上推 —— 五到一，一根根力量柱砸上来（越往后越亮）
     if t >= T_CENGCENG - 0.05:
-        for j in range(4, 9):
-            q = eo(prog(t, T_CENGCENG + (j - 4) * 0.17, T_CENGCENG + (j - 4) * 0.17 + 0.22))
+        bw_ = w * 0.92 / 9 * 0.56
+        for j in range(5, 10):
+            t0 = STEP_T[j - 5]
+            q = prog(t, t0, t0 + 0.20)
             if q <= 0:
                 continue
-            a = to_xy(rect, num_x(j, t), LEVEL[j]); b = to_xy(rect, num_x(j + 1, t), LEVEL[j + 1])
-            st = [(a[0], a[1] + 26), (b[0], a[1] + 26), (b[0], b[1] + 26)]
-            draw_line(cv, partial(st, q), 5, CREAM, 0.85, glow=0.2)
-        o, k = stamp(t, T_CENGCENG + 0.45, 0.22, 0.2)
+            hq = eback(q, 2.2)
+            px, base = to_xy(rect, num_x(j, t), 0)
+            _, top = to_xy(rect, 0, LEVEL[j] * hq - 0.035)
+            hh_ = int(max(2, base - top)); ww_ = int(bw_)
+            a0 = lerp(0.22, 0.62, (j - 5) / 4)
+            flash = math.exp(-max(0.0, t - t0 - 0.12) / 0.10) if t >= t0 + 0.12 else 0.0
+            col_ = AMBER * (1 + 0.5 * flash)
+            gy = np.linspace(1.0, 0.35, hh_, dtype=np.float32)[:, None, None]
+            m = np.ones((hh_, ww_, 1), np.float32) * gy * a0
+            place(cv, L(np.ones((hh_, ww_, 3), np.float32) * col_ * m, m[..., 0]), px - ww_ / 2, base - hh_)
+            draw_line(cv, [(px - ww_ / 2, base - hh_), (px + ww_ / 2, base - hh_)], 6, CREAM, 0.9, glow=0.5 * (1 + flash))
+        o, k = stamp(t, STEP_T[2], 0.22, 0.25)
         if o > 0:
-            a = to_xy(rect, num_x(6, t), LEVEL[6])
-            lay = tag("一层层往上推", True, 56)
-            place(cv, lay, a[0] + 40, a[1] + 70, op=o)
+            a = to_xy(rect, num_x(5, t), LEVEL[5])
+            lay = tag("一层层往上推", True, 64)
+            place(cv, lay, a[0] - lay.w - 30 + lay.w * (1 - k) / 2, a[1] + 40 + lay.h * (1 - k) / 2, k, o)
     # 真实曲线
     if up > -1:
         sm = curve_pts(rect, t, up)
@@ -734,7 +750,7 @@ def beat_chart(cv, t):
         if o <= 0:
             continue
         px, py = to_xy(rect, num_x(i, t), LEVEL[i])
-        lay = tag(lab, True, 56 if i < 9 else 64)
+        lay = tag(lab, True, 56 if i < 9 else (76 if lab == "爆发点" else 64))
         if i == 9 and full > 0.5:                               # 放大以后：顶点标签放在点的右边
             lx, ly = px + 30, py - lay.h / 2
         elif i == 9:                                            # 压缩在左边时：放在点的左边
@@ -743,17 +759,30 @@ def beat_chart(cv, t):
             lx, ly = clamp(px - lay.w / 2, x + 10, x + w - lay.w), py - lay.h - 34
         place(cv, lay, lx + lay.w * (1 - k) / 2, ly + lay.h * (1 - k) / 2, k, o)
     # 爆发点：顶点炸开一圈短线
-    q = prog(t, T_BAOFA, T_BAOFA + 0.5)
+    q = prog(t, T_BAOFA, T_BAOFA + 0.45)
     if q > 0:
         px, py = to_xy(rect, num_x(9, t), LEVEL[9])
-        for a in np.linspace(0, 2 * math.pi, 10, endpoint=False):
-            r0, r1 = lerp(18, 40, eo(q)), lerp(30, 78, eo(q))
-            draw_line(cv, [(px + r0 * math.cos(a), py + r0 * math.sin(a)), (px + r1 * math.cos(a), py + r1 * math.sin(a))],
-                      5, AMBER, 1 - 0.6 * q, glow=0.4)
+        if q < 1:
+            for a in np.linspace(0, 2 * math.pi, 14, endpoint=False):
+                r0, r1 = lerp(20, 90, eo(q)), lerp(40, 190, eo(q))
+                draw_line(cv, [(px + r0 * math.cos(a), py + r0 * math.sin(a)), (px + r1 * math.cos(a), py + r1 * math.sin(a))],
+                          7, AMBER, 1 - q, glow=0.6)
+        for k_, (d0, dur, amp) in enumerate([(0.0, 0.55, 1.0), (0.10, 0.70, 0.5)]):   # 两道冲击波
+            qq = prog(t, T_BAOFA + d0, T_BAOFA + d0 + dur)
+            if 0 < qq < 1:
+                r = lerp(20, 1500, eo(qq))
+                ring = [(px + r * math.cos(a), py + r * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 181)]
+                draw_line(cv, ring, int(lerp(10, 3, qq)), AMBER, (1 - qq) * 0.8 * amp, glow=0.5)
+        dot(cv, px, py, lerp(34, 14, eo(min(1.0, q * 2))), CREAM, 1.0)
     # 克制：顶点和嘶吼线之间留着的余量
     q = eo(prog(t, T_KEZHI2, T_KEZHI2 + 0.35))
     if q > 0:
+        lidq = prog(t, T_KEZHI2, T_KEZHI2 + 0.45)
+        press = 14 * math.sin(math.pi * min(1.0, lidq * 1.6)) * (1 - lidq)
+        p0, p1 = to_xy(rect, 0, 0.97), to_xy(rect, 1, 0.97)
+        draw_line(cv, [(p0[0], p0[1] + press), (p0[0] + (p1[0] - p0[0]) * eo(lidq), p1[1] + press)], 6, CREAM, 0.85, glow=0.3)
         px, py = to_xy(rect, num_x(9, t), LEVEL[9]); _, cy = to_xy(rect, 0, 0.97)
+        cy += press
         xa = px - 70
         y0, y1 = py - 10, cy + 10
         ym = lerp(y0, y1, q)
@@ -765,7 +794,8 @@ def beat_chart(cv, t):
     # 胃口吊满
     o, k = stamp(t, T_DIAOMAN, 0.24, 0.2)
     if o > 0:
-        put_text(cv, "胃口吊满", x + w * 0.42, y + h * 0.18, 96, tuple(AMBER), SERIF, anchor="mm", op=o, s_=k, glow=0.3)
+        o, k = stamp(t, T_DIAOMAN, 0.16, 0.5)
+        put_text(cv, "胃口吊满", x + w * 0.40, y + h * 0.20, 128, tuple(AMBER), SERIF, anchor="mm", op=o, s_=k, glow=0.45)
     # 最后四秒括号
     if t >= T_ZUIHOU:
         q = eo(prog(t, T_ZUIHOU + 0.3, T_ZUIHOU + 0.6)) * (1 - eio(prog(t, T_SUM, T_SUM + 0.3)))
@@ -828,6 +858,48 @@ def beat_panel(cv, t):
         put_text(cv, "越喊越用力", PX + dx + PW - f_, PY + PH + 200, 60, tuple(AMBER), SERIF, op=o * p, s_=k)
 
 
+@functools.lru_cache(maxsize=1)
+def _vig():
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    d = np.sqrt(((xx - W / 2) / (W * 0.62)) ** 2 + ((yy - H * 0.45) / (H * 0.62)) ** 2)
+    return np.clip(d - 0.35, 0, 1)[..., None].astype(np.float32)
+
+
+def shake(t):
+    """几次很短的震动：力量柱每砸一下轻震，爆发点重震，吊满中震。0.25 秒内衰减干净。"""
+    dx = dy = 0.0
+    for t0, amp, vert in [(st + 0.12, 5, True) for st in STEP_T] + [(T_BAOFA, 14, False), (T_DIAOMAN, 7, True)]:
+        u = t - t0
+        if 0 <= u < 0.28:
+            e = amp * math.exp(-u / 0.07)
+            dy += e * math.cos(u * 70)
+            if not vert:
+                dx += e * math.sin(u * 83 + 1.3)
+    return dx, dy
+
+
+def sum_fx(cv, t):
+    if t < T_SUM:
+        return cv
+    dark = 0.30 * eio(prog(t, T_SUM, T_SUM + 0.6)) + 0.20 * eio(prog(t, T_CENGCENG, T_BAOFA))
+    dark -= 0.15 * eio(prog(t, T_BAOFA, T_BAOFA + 0.3))
+    cv = cv * (1 - _vig() * dark)
+    dx, dy = shake(t)
+    zs = 1.0
+    if t >= T_BAOFA:
+        u = t - T_BAOFA
+        zs += 0.04 * math.exp(-u / 0.12) * min(1.0, u / 0.03)
+    if abs(dx) > 0.05 or abs(dy) > 0.05 or zs > 1.0005:
+        px, py = to_xy(CH_FULL, num_x(9, t), LEVEL[9])           # 以爆发点为中心推
+        M = np.float32([[zs, 0, (1 - zs) * px + dx], [0, zs, (1 - zs) * py + dy]])
+        cv = cv2.warpAffine(cv, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT)
+    if t >= T_BAOFA:
+        f = 0.38 * math.exp(-(t - T_BAOFA) / 0.07)
+        if f > 0.004:
+            cv = cv * (1 - f) + np.array([1.0, 0.86, 0.62], np.float32) * f
+    return cv
+
+
 def beat_kuazhang_hint(cv, t):
     """层次感从哪来：曲线区中间的“层次感？”。"""
     o = eo(prog(t, T_CHART + 0.2, T_CHART + 0.5)) * (1 - eio(prog(t, T_CHEN2 + 0.1, T_CHEN2 + 0.4)))
@@ -846,6 +918,7 @@ def frame(t):
     beat_chart(cv, t)
     beat_kuazhang_hint(cv, t)
     beat_panel(cv, t)
+    cv = sum_fx(cv, t)
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
