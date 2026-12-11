@@ -374,17 +374,7 @@ def _yaw_at(src):
 def mark_653(cv, t, shot, src):
     """6/5/3：每个镜头里标出他冲着喊的人（锅盖头）。"""
     gl = eo(prog(t, T_GUO - 0.05, T_GUO + 0.25))               # “锅盖头”之后变琥珀色 + 聚光
-    if shot == "D":
-        lp = face_pts(src)
-        if lp is None:
-            return
-        ey = float((lp[33][1] + lp[263][1]) / 2)
-        x0 = float(lp[:, 0].min()) - 40                          # 从脸的边缘往画外指（锅盖头在画面左侧外）
-        p = eo(prog(t, T_653[0], T_653[0] + 0.25))
-        dashed(cv, (x0, ey), (130, ey + 60), p, AMBER, 5, 0.9, phase=-t * 1.6, glow=0.3)
-        if p >= 1:
-            lay = tag("？", False, 56)
-            place(cv, lay, 60, ey + 60 - lay.h / 2)
+    if shot == "D":                                             # 6：只亮右上角的数字，不加指向标记
         return
     if shot == "E":
         g = TR.at("E_guo", src); c = TR.at("E_chen", src)
@@ -933,7 +923,7 @@ def render_range(a, b, out):
 
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第1版"
+    name = "第2版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
