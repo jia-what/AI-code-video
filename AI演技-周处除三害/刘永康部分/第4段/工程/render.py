@@ -159,94 +159,164 @@ def grey_text_col():
 
 
 # =================================================================== ① 131.90–135.90 炸毛
-ZM_BOX = (120, 120, 1040, 700)                       # 炸毛片面板
+# 上一期素材段的做法：素材铺满，左侧压暗，竖排衬线字 + 琥珀细线。
 ZM_OFF = 8.00 - (T_ZHAMAO - T0)                      # 念“炸毛”时正好到嘶吼最高点（源 8.0 秒）
-WORD_X = 1420                                        # 右侧大字中线
+ZM_DX = 243.0                                        # 关键点是裁切版坐标，加回裁切偏移 = 原画坐标
+ZM_COL1, ZM_COL2 = 500, 300                          # 竖排两列中线（右列先读）
 
 
 def zm_src(t):
     return min(t - T0 + ZM_OFF, 8.60)
 
 
-@functools.lru_cache(maxsize=1)
-def zm_cam():
-    return face_cam("zm", 4.6, 8.6, ZM_BOX[2], ZM_BOX[3], face_frac=0.70, dy=0.06)
+@functools.lru_cache(maxsize=4)
+def zm_left_shade():
+    xx = np.arange(W, dtype=np.float32)
+    k = np.clip((800 - xx) / 660, 0, 1) ** 1.2 * 0.84
+    return k[None, :, None]
+
+
+def zm_frame(src):
+    fr = clip("zmf", src).copy()
+    roi = fr[0:140, 10:270].copy()                                    # 左上角水印（源 y36–85, x38–233）抹掉，墙面好补
+    m = np.zeros(roi.shape[:2], np.uint8); m[26:98, 20:236] = 255
+    fr[0:140, 10:270] = cv2.inpaint(roi, m, 9, cv2.INPAINT_TELEA)
+    return fr
+
+
+def zm_view(t):
+    """(cx, cy, s)：慢推；“炸毛”一下猛推到 1.74 并顶到画面上沿（右下角水印 8.2 秒后出现在源 y≥644，推近后在画外）。"""
+    s = lerp(1.52, 1.60, eio(prog(t, T0, T_ZHAMAO)))
+    cy = 352.0
+    if t >= T_ZHAMAO - 0.02:
+        q = prog(t, T_ZHAMAO - 0.02, T_ZHAMAO + 0.22)
+        s = lerp(s, 1.74, eback(q, 2.2))
+        cy = lerp(352.0, 300.0, eo(q))
+    hw, hh = W / (2 * s), H / (2 * s)
+    return clamp(600.0, hw, 1280 - hw), clamp(cy, hh, 720 - hh), s
+
+
+def zm_pts(t, cxcy_s):
+    P = T4.at("zm", zm_src(t))
+    if P is None:
+        return None
+    cx, cy, s = cxcy_s
+    P = np.asarray(P, np.float32) + [ZM_DX, 0]
+    return np.stack([(P[:, 0] - cx) * s + W / 2, (P[:, 1] - cy) * s + H / 2], -1)
 
 
 @functools.lru_cache(maxsize=1)
-def bristles():
-    """面板四周一圈“炸起来的毛”：(起点, 方向, 长度, 延迟)。"""
-    rng = np.random.default_rng(5)
-    x, y, w, h = ZM_BOX
+def zm_bristles():
+    """头顶一圈炸起来的毛：(角度, 长度, 延迟, 弯折, 相位)。"""
+    rng = np.random.default_rng(11)
     out = []
-    per = 2 * (w + h)
-    n = 120
+    n = 46
     for i in range(n):
-        u = (i + rng.random() * 0.6) / n * per
-        if u < w:
-            p, d = (x + u, y), (0, -1)
-        elif u < w + h:
-            p, d = (x + w, y + u - w), (1, 0)
-        elif u < 2 * w + h:
-            p, d = (x + w - (u - w - h), y + h), (0, 1)
-        else:
-            p, d = (x, y + h - (u - 2 * w - h)), (-1, 0)
-        ang = rng.normal(0, 0.35)
-        c, s_ = math.cos(ang), math.sin(ang)
-        d = (d[0] * c - d[1] * s_, d[0] * s_ + d[1] * c)
-        ln = 22 + 70 * rng.random() ** 1.6
-        if p[1] + d[1] * ln > 860 and 300 < p[0] < 1620:            # 底边的毛别伸进字幕区
-            ln = max(8, (860 - p[1]) / max(d[1], 0.1))
-        out.append((p, d, ln, rng.random() * 0.08, rng.random() * 6.28))
+        th = math.radians(lerp(-14, 194, (i + rng.random() * 0.7) / n))
+        out.append((th, 50 + 110 * rng.random() ** 1.4, rng.random() * 0.10, rng.normal(0, 0.30), rng.random() * 6.28))
     return out
 
 
+@functools.lru_cache(maxsize=4)
+def zm_char_layer(ch, size):
+    return text(ch, size, (1.0, 0.80, 0.42), SERIF, False, 0.04, 0.35, 0.0)
+
+
+def zm_oil_word(cv, word, x, y0, size, t0, op):
+    """“油腻”两个字面上扫过一道油光，然后最后一个字底下挂一滴油，慢慢滴落。"""
+    sq = prog(_T[0], t0 + 0.25, t0 + 1.15)
+    if 0 < sq < 1:
+        span = len(word) * size * 1.06
+        c = lerp(-0.25, 1.25, eio(sq))
+        for i, ch in enumerate(word):
+            lay, pad = zm_char_layer(ch, size)
+            tw = lay.w - 2 * pad
+            X, Y = x - tw / 2 - pad, y0 + i * size * 1.06 - pad          # 和 put_text(anchor="mt") 同位
+            hh, ww = lay.a.shape
+            yy, xx = np.mgrid[0:hh, 0:ww].astype(np.float32)
+            u = ((Y + yy - y0) + (X + xx - (x - size / 2)) * 0.7) / (span + size * 0.7)
+            m = np.exp(-((u - c) / 0.06) ** 2) * 0.95 + np.exp(-((u - c + 0.10) / 0.02) ** 2) * 0.6
+            place(cv, L(lay.p * m[..., None], lay.a * m), X, Y, op=op)
+    # 油滴：从“腻”字底下冒出来，挂住，再滑落淡出
+    dq = prog(_T[0], t0 + 0.70, t0 + 1.90)
+    if 0 < dq < 1:
+        by = y0 + len(word) * size * 1.06 - 20
+        grow = eo(clamp(dq / 0.35))
+        fall = eio(clamp((dq - 0.45) / 0.55)) ** 1.6
+        r = 11 * grow
+        cy = by + 10 + 22 * grow + 120 * fall
+        th = np.linspace(0, 2 * math.pi, 40)
+        pts = np.stack([x + r * np.sin(th) * np.sin(th / 2) ** 0.9 * 1.15, cy - r * 1.9 * np.cos(th)], -1)
+        o2 = op * (1 - clamp((dq - 0.80) / 0.20))
+        fill_poly(cv, pts, CREAM, o2, feather=0.8, glow=0.25)
+        if fall < 0.3:
+            draw_line(cv, [(x, by), (x, cy - r * 1.6)], 2.0 * grow, CREAM, op=o2 * (1 - fall / 0.3))
+
+
+def zm_hair(cv, P, t, op):
+    """炸毛：沿头顶轮廓一圈琥珀细线往外炸，带一点回弹抖动。"""
+    bq = prog(t, T_ZHAMAO - 0.03, T_ZHAMAO + 0.32)
+    if bq <= 0 or op <= 0:
+        return
+    fh = float(np.hypot(*(P[152] - P[10])))
+    fw = float(np.hypot(*(P[454] - P[234])))
+    cx = (P[234, 0] + P[454, 0]) / 2
+    cy = P[10, 1] + 0.20 * fh
+    rx, ry = 0.66 * fw, 0.56 * fh
+    sc = fh / 430.0
+    for (th, ln, dl, bend, ph) in zm_bristles():
+        e = eback(clamp((bq - dl) / (1 - dl)), 1.9)
+        wob = 1 + 0.12 * math.sin(ph + (t - T_ZHAMAO) * 11) * math.exp(-max(0, t - T_ZHAMAO - 0.25) * 2.0)
+        Lk = ln * sc * e * wob
+        if Lk < 3:
+            continue
+        ex, ey = math.cos(th), -math.sin(th)
+        p0 = np.array([cx + rx * ex, cy + ry * ey], np.float32)
+        nrm = np.array([ex * ry, ey * rx], np.float32); nrm /= np.linalg.norm(nrm) + 1e-6
+        p0 = p0 + nrm * 10 * sc
+        side = np.array([-nrm[1], nrm[0]], np.float32)
+        lim = ZM_COL1 + 110                                          # 左边别伸进“油腻”那列字
+        if nrm[0] < -0.05 and p0[0] + nrm[0] * Lk < lim:
+            L2 = max(0.0, (p0[0] - lim) / -nrm[0])
+            if L2 < 0.6 * Lk:
+                continue
+            Lk = L2
+        p1 = p0 + nrm * Lk * 0.50 + side * bend * Lk * 0.30
+        p2 = p0 + nrm * Lk + side * bend * Lk * 0.05
+        draw_line(cv, [tuple(p0), tuple(p1), tuple(p2)], 3, AMBER, op=op, glow=0.3)
+
+
 def scene_zm(cv, t):
-    if t >= 136.40:
+    if t >= 136.30:
         return
     q_in = eo(prog(t, T0, T0 + 0.35))
-    q_out = eio(prog(t, 135.86, 136.30))
-    pop = 1 + 0.025 * math.exp(-max(0, t - T_ZHAMAO) * 9) * (t >= T_ZHAMAO)
-    cam = zm_cam()
-    img = sharpen(cam.img(clip("zm", zm_src(t))), 0.35)
-    # 油腻：一道油光从左上斜扫到右下
-    sq = prog(t, T_YOUNI, T_YOUNI + 0.75)
-    if 0 < sq < 1:
-        yy, xx = np.mgrid[0:img.shape[0], 0:img.shape[1]].astype(np.float32)
-        u = (xx + yy * 0.6) / (img.shape[1] + img.shape[0] * 0.6)
-        c = lerp(-0.15, 1.15, eio(sq))
-        band = np.exp(-((u - c) / 0.045) ** 2) * 0.55 + np.exp(-((u - c + 0.07) / 0.02) ** 2) * 0.25
-        img = img + band[..., None] * (np.array([1.0, 0.93, 0.75], np.float32) - img)
-    dimk = 1 - 0.35 * eio(prog(t, 135.86, 136.2))
-    x, y, w, h = ZM_BOX
-    box = (x - 260 * q_out, y, w, h)
-    panel(cv, img * dimk, box, op=q_in * (1 - q_out), amber=0.0, s=(0.94 + 0.06 * q_in) * pop)
-    # 炸毛：面板四周的毛炸起来
-    bq = prog(t, T_ZHAMAO - 0.02, T_ZHAMAO + 0.30)
-    if bq > 0 and q_out < 1:
-        for (p, d, ln, dl, ph) in bristles():
-            e = eback(clamp((bq - dl) / (1 - dl)), 1.8)
-            wob = 1 + 0.10 * math.sin(ph + (t - T_ZHAMAO) * 9) * math.exp(-max(0, t - T_ZHAMAO - 0.3) * 1.5)
-            L_ = ln * e * wob
-            if L_ < 2:
-                continue
-            p0 = (p[0] - 260 * q_out, p[1])
-            draw_line(cv, [p0, (p0[0] + d[0] * L_, p0[1] + d[1] * L_)], 3, AMBER, op=1 - q_out, glow=0.25)
-    # 右侧：油腻 ← 病根 ← 炸毛
-    op_w = 1 - eio(prog(t, 135.86, 136.20))
-    o, k = stamp(t, T_YOUNI, 0.24, 0.22)
-    if o > 0:
-        put_text(cv, "油腻", WORD_X, 300, 150, CREAM, SERIF, anchor="mm", op=o * op_w, s_=k)
-    o2 = eo(prog(t, T_BINGGEN, T_BINGGEN + 0.3))
-    if o2 > 0:
-        dashed(cv, (WORD_X, 400), (WORD_X, 470), o2, GREY_L, 4, op=op_w * 0.8)
-        pill(cv, "病根", WORD_X, 470 + 0, lit=False, size=52, op=o2 * op_w)
-        dashed(cv, (WORD_X, 510), (WORD_X, 560), o2, GREY_L, 4, op=op_w * 0.8)
-        if t < T_ZHAMAO:                                               # 先空着一个框
-            brk(cv, (WORD_X - 170, 575, WORD_X + 170, 735), o2, GREY_L, 30, 3, op=op_w * 0.8, glow=0)
-    o3, k3 = stamp(t, T_ZHAMAO, 0.20, 0.30)
-    if o3 > 0:
-        put_text(cv, "炸毛", WORD_X, 655, 150, AMBER, SERIF, anchor="mm", op=o3 * op_w, s_=k3, glow=0.35)
+    q_out = eio(prog(t, 135.80, 136.25))
+    vw = zm_view(t)
+    cx, cy, s = vw
+    img = view(zm_frame(zm_src(t)), W, H, cx, cy, s)
+    img = sharpen(img, 0.30)
+    P = zm_pts(t, vw)
+    k = zm_left_shade() * eo(prog(t, T_YOUNI - 0.30, T_YOUNI + 0.10))
+    img = img * (1 - k) + NAVY * k
+    o = q_in * (1 - q_out)
+    cv[:] = cv * (1 - o) + img * o
+    if o <= 0:
+        return
+    if P is not None:
+        zm_hair(cv, P, t, o)
+    _T[0] = t
+    # 右列：油腻
+    chars_v(cv, "油腻", ZM_COL1, 196, 150, CREAM, [T_YOUNI, T_YOUNI + 0.14], op=o, font=SERIF)
+    zm_oil_word(cv, "油腻", ZM_COL1, 196, 150, T_YOUNI, o)
+    # 左列：病根（小字）→ 炸毛（琥珀大字，砸下来）
+    chars_v(cv, "病根", ZM_COL2, 196, 56, GREY_L, [T_BINGGEN, T_BINGGEN + 0.18], op=o, font=SANSB)
+    hl = eo(prog(t, T_BINGGEN + 0.30, T_ZHAMAO - 0.05))                # 病根 → 往下牵一根细线，等着“炸毛”
+    if hl > 0:
+        draw_line(cv, [(ZM_COL2, 330), (ZM_COL2, 330 + 58 * hl)], 2.5, AMBER, op=o * 0.85)
+    for i, ch in enumerate("炸毛"):
+        oq, kk = stamp(t, T_ZHAMAO + 0.13 * i, 0.18, 0.32)
+        if oq > 0:
+            put_text(cv, ch, ZM_COL2, 470 + i * 162, 150, AMBER, SERIF, anchor="mm", op=oq * o, s_=kk, glow=0.35)
 
 
 # =================================================================== ②③ 135.9–150.3 哭的程度 + 复合情绪（眼泪量杯）
@@ -917,7 +987,7 @@ def draw_label(cv, i, cx, cy, size_k, op, sub_op, wipe=1.0, glow=0.0):
         put_text(cv, word, cx, cy, size, col, SERIF_B, anchor="mm", op=op, glow=glow)
     else:
         tw = _w(word, size, SERIF_B)
-        text_wipe(cv, word, cx - tw / 2, cy - size * 0.62, size, col, wipe, SERIF_B, op=op)
+        text_wipe(cv, word, cx - tw / 2, cy - size * 0.62, size, col, wipe, SERIF_B, op=op * min(1.0, wipe * 4))
     if sub and sub_op > 0:
         put_text(cv, sub, cx, cy + size * 0.62 + 8, 52, GREY_L, SANSB, anchor="mt", op=op * sub_op)
 
@@ -1027,7 +1097,7 @@ def formula_part(cv, t):
                  op=oq * o, s_=k, glow=0.25 if col is AMBER else 0)
     # 再补一句 / 反向限制（先在中间，随后挪到右上当标题）
     if t >= 169.90:
-        o = eo(prog(t, 169.94, 170.24)) * (1 - eo(prog(t, 170.90, 171.15)))
+        o = eo(prog(t, 169.94, 170.24)) * (1 - eo(prog(t, 170.62, 170.88)))
         if o > 0:
             tw = _w("再补一句", 56, SANSB)
             text_wipe(cv, "再补一句", W / 2 - tw / 2, 418, 56, GREY_L, eio(prog(t, 169.94, 170.30)), SANSB, op=o)

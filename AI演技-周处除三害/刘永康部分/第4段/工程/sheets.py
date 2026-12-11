@@ -4,8 +4,9 @@ from PIL import Image, ImageDraw, ImageFont
 CHK = sys.argv[1]; OUT = sys.argv[2]
 F = ImageFont.truetype("/usr/share/fonts/opentype/noto/NotoSansCJK-Bold.ttc", 30, index=2)
 SHEETS = {
- "1_油腻炸毛": [(132.40, "炸毛反面案例入场（水印已裁掉）"), (133.55, "油腻：一道油光斜扫过他的脸"),
-              (134.60, "病根：往下连到一个空框"), (135.55, "炸毛：面板四周的毛炸起来，“炸毛”砸进空框")],
+ "1_油腻炸毛": [(132.40, "素材铺满，镜头慢慢推"), (133.62, "油腻：左侧压暗，竖排大字逐字出"),
+              (134.07, "一道油光扫过“油腻”两个字"), (134.60, "病根：小字 + 细线往下牵；“腻”字底下滴下一滴油"),
+              (135.40, "炸毛：镜头猛推，头顶一圈金线炸开"), (135.80, "“炸毛”两个字砸下来")],
  "2_哭的程度": [(137.00, "写哭：一滴空泪滴落下来"), (138.30, "程度：泪滴上标出三档"), (138.95, "哽咽：液面到第一档，素材滑进来"),
               (139.80, "回想着落泪：涨到第二档"), (141.00, "伤心大哭：灌到顶"), (142.30, "控制住：箭头往下压，液面回到第一档"),
               (143.30, "幅度：顶上出“控制幅度”"), (144.20, "微表情：放大镜贴到嘴边")],
@@ -25,6 +26,8 @@ SHEETS = {
 }
 os.makedirs(OUT, exist_ok=True)
 for name, items in SHEETS.items():
+    if len(sys.argv) > 3 and not name.startswith(sys.argv[3]):
+        continue
     tw, th = 960, 540; cols = 2; rows = (len(items) + 1) // 2
     sh = Image.new("RGB", (tw * cols, (th + 50) * rows), (18, 18, 18)); d = ImageDraw.Draw(sh)
     for k, (t, cap) in enumerate(items):
