@@ -159,9 +159,12 @@ def draw_mesh(cv, P, op, xmax=None, line_op=0.32, pt_op=0.9, col=AMBER):
 
 
 # ------------------------------------------------------------------ ① 1.60–2.66：原片 → 网格 → 复刻片
-SCAN0, SCAN1 = 1.62, 2.04
-MORPH0, MORPH1 = 2.04, 2.40
+SCAN0, SCAN1 = 1.55, 1.92            # 扫描线：原片 → 人脸网格
+T_SKILL = 1.80                       # 口播 “skill” 起音：SKILL 大字砸下来
+FILL0, FILL1 = 2.06, 2.22            # 字里透出复刻片
+ZOOM0, ZOOM1 = 2.20, 2.52            # 镜头穿过字母 I，复刻片铺满
 FILM_HOLD = 1.750
+FILM_END_T = 2.55
 
 
 def film_lm(t):
@@ -172,6 +175,26 @@ def film_lm(t):
     return P[i]
 
 
+SK_C = (960, 520)
+
+
+@functools.lru_cache(maxsize=1)
+def skill_mask():
+    """SKILL 大字的整帧遮罩 + 穿越点（字母 I 的竖笔中心）。"""
+    lay, _ = text("SKILL", 330, (1, 1, 1), SERIF, shadow=0.0)
+    m = np.zeros((H, W), np.float32)
+    x0, y0 = int(SK_C[0] - lay.w / 2), int(SK_C[1] - lay.h / 2)
+    m[y0:y0 + lay.h, x0:x0 + lay.w] = lay.a
+    n, lab, st, cen = cv2.connectedComponentsWithStats((m > 0.5).astype(np.uint8))
+    comps = sorted(range(1, n), key=lambda k: st[k, cv2.CC_STAT_LEFT])
+    big = [k for k in comps if st[k, cv2.CC_STAT_AREA] > 2000]
+    ki = big[2]                                                 # S K I L L → 第三个
+    ys, xs = np.where(lab == ki)
+    yc = int(np.median(ys)); row = xs[ys == yc]
+    p = (float((row.min() + row.max()) / 2), float(yc))
+    return m, p
+
+
 def scene_film(t):
     zoom = 1 + 0.035 * eio(prog(t, 1.45, 2.10))                   # 慢推
     cf = face_geo(film_lm(FILM_HOLD))[0]
@@ -180,32 +203,43 @@ def scene_film(t):
     film = warp(film, Z)
     Pf = film_lm(t) @ Z[:, :2].T + Z[:, 2]
     B = bg(t + 30)                                                # 背景随便取一段（后面接的是实拍）
+    xx = np.arange(W, dtype=np.float32)
     sx = lerp(-80, W + 80, eio(prog(t, SCAN0, SCAN1)))            # 扫描线
-    if t < SCAN1:
-        xx = np.arange(W, dtype=np.float32)
-        mix = np.clip((sx - xx) / 220, 0, 1)                       # 线左侧：原片压暗成背景
-        keep = 0.20 * (1 - eio(prog(t, SCAN0, SCAN1 + 0.15)))
-        dark = B * (1 - keep) + film * keep
-        cv = film * (1 - mix[None, :, None]) + dark * mix[None, :, None]
-        draw_mesh(cv, Pf, 1.0, xmax=sx)
-        if -40 < sx < W + 40:                                     # 扫描线本体
-            band = np.exp(-((xx - sx) / 7) ** 2)[None, :, None] * 0.9 + np.exp(-((xx - sx) / 60) ** 2)[None, :, None] * 0.18
-            cv += band * AMBER * (1 - cv)
+    mix = np.clip((sx - xx) / 220, 0, 1)                           # 线左侧：原片压暗成背景
+    keep = 0.22 * (1 - eio(prog(t, 1.85, 2.10)))
+    dark = B * (1 - keep) + film * keep
+    cv = film * (1 - mix[None, :, None]) + dark * mix[None, :, None]
+    # 网格：扫出来以后，SKILL 砸下来时往后退、变暗
+    back = eio(prog(t, T_SKILL, T_SKILL + 0.25))
+    gone = eio(prog(t, 2.10, 2.30))
+    c = np.array(SK_C, np.float32)
+    P = c + (Pf - c) * (1 - 0.12 * back)
+    draw_mesh(cv, P, (1 - 0.72 * back) * (1 - gone), xmax=sx if t < SCAN1 else None)
+    if -40 < sx < W + 40 and t < SCAN1 + 0.05:                    # 扫描线本体
+        band = np.exp(-((xx - sx) / 7) ** 2)[None, :, None] * 0.9 + np.exp(-((xx - sx) / 60) ** 2)[None, :, None] * 0.18
+        cv += band * AMBER * (1 - cv)
+    if t < T_SKILL:
         return cv
-    # 网格变形：原片脸 → 复刻片第一帧的脸
-    q = eio(prog(t, MORPH0, MORPH1))
-    Pq = emo_lm(0, max(0.0, t - QM_IN))
-    P = Pf + (Pq - Pf) * q
-    reveal = eio(prog(t, 2.28, 2.56))
-    if t < QM_IN:
-        qm = f32(clip_frames(0, 0.0, 0.1)[0])
-    else:
-        qm = base(t)
-    keep = 0.0 if t > SCAN1 + 0.15 else 0.20 * (1 - eio(prog(t, SCAN0, SCAN1 + 0.15)))
-    cv = B * (1 - keep) + film * keep
-    cv = cv * (1 - reveal) + qm * reveal
-    draw_mesh(cv, P, 1 - eio(prog(t, 2.34, 2.56)), line_op=0.32 * (1 - 0.5 * reveal))
-    return cv
+    # SKILL：砸下 → 字里透出复刻片 → 镜头穿过 I
+    m0, p = skill_mask()
+    o, k = stamp(t, T_SKILL, 0.20, 0.30)
+    zq = prog(t, ZOOM0, ZOOM1)
+    zs = math.exp(math.log(60.0) * zq ** 2.2)                     # 先慢后快地冲进去
+    s = k * zs
+    M = np.float32([[s, 0, p[0] * (1 - s)], [0, s, p[1] * (1 - s)]])
+    m = cv2.warpAffine(m0, M, (W, H), flags=cv2.INTER_LINEAR) * o
+    qm = f32(clip_frames(0, 0.0, 0.1)[0]) if t < QM_IN else base(t)
+    f = eio(prog(t, FILL0, FILL1))
+    fill = AMBER * (1 - f) + qm * f
+    if f < 1:                                                     # 实心琥珀字带一点高光，立体一些
+        fill = fill + (1 - f) * 0.10 * np.linspace(1, -0.4, H, dtype=np.float32)[:, None, None]
+    glow = cv2.GaussianBlur(m, (0, 0), 14) * (0.55 * (1 - zq))
+    cv = cv + (AMBER * glow[..., None]) * (1 - cv)
+    cv = cv * (1 - m[..., None]) + fill * m[..., None]
+    if f > 0:                                                     # 字边一圈琥珀描边
+        edge = np.clip(cv2.GaussianBlur(m, (0, 0), 1.6) - cv2.erode(m, np.ones((7, 7), np.uint8)), 0, 1) * (1 - zq)
+        cv = cv * (1 - edge[..., None]) + AMBER * edge[..., None]
+    return np.clip(cv, 0, 1)
 
 
 # ------------------------------------------------------------------ ② 复刻片之间：人脸对齐叠化
@@ -479,7 +513,7 @@ def big_word(s):
 
 # ------------------------------------------------------------------ 主合成
 def frame(t):
-    if SCAN0 <= t < 2.66:
+    if SCAN0 <= t < FILM_END_T:
         cv = scene_film(t)
     elif any(abs(t - C) < MD for C in CUTS):
         k = min(range(4), key=lambda j: abs(t - CUTS[j]))
@@ -505,7 +539,7 @@ def render_range(f0, f1, out):
 def main():
     from PIL import Image
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "开头_第1版"
+    name = "开头_第2版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
