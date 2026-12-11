@@ -19,6 +19,7 @@ r2 = importlib.util.module_from_spec(_spec); sys.modules["r2"] = r2; _spec.loade
 r1 = r2.r1
 import track as TR
 import wl_track as WT
+import eyes_track as ET
 F = r2.F
 from r2 import (W, H, FPS, L, place, place_c, put_text, draw_panel, cover, rr_fill, fnt, text, draw_line, shadow_alpha,
                 clamp, prog, eo, eio, eback, lerp, AMBER, CREAM, GREY, SERIF, SANS, SANSB, Reader, f32, tag, stamp,
@@ -26,7 +27,7 @@ from r2 import (W, H, FPS, L, place, place_c, put_text, draw_panel, cover, rr_fi
                 ink_spread, PAPER_IMG, INKC, BRNC, GREY_L, RED, PARTS, canvas_size)
 
 ROOT, SRC = r1.ROOT, r1.SRC
-T0, T1 = 84.60, 131.90
+T0, T1 = 84.60, 137.09                                  # 成片时间：口播 131.90 + 两处停顿 5.19 秒（见 v5.py）
 NFR = int(round((T1 - T0) * FPS))
 P_CD = r2.P_CD
 CD_PRE = r2.CD_PRE                                      # 特写：裁掉底部 24%（硬字幕）
@@ -64,6 +65,9 @@ def RR(name):
             "wa": (WT.P_WL, W, H, ""), "wa2": (WT.P_WL, W, H, ""),     # 眼神演示：鼓手（第二路用来慢放时做帧间混合）
             "wb": (WT.P_WL, W, H, ""), "wb2": (WT.P_WL, W, H, ""),     # 眼神演示：老师
             "wx": (WT.P_WL, W, H, ""),                                 # 交叉溶化用
+            "cdw2": (P_CD, W, H, CD_WIDE),
+            "y1": (ET.P_Y1, W, H, ET.Y1_CROP), "y1b": (ET.P_Y1, W, H, ET.Y1_CROP),
+            "y2": (ET.P_Y2, W, H, ET.Y2_CROP), "y2b": (ET.P_Y2, W, H, ET.Y2_CROP),
         }[name])
     return RD[name]
 
@@ -1020,17 +1024,22 @@ def beat_kuazhang_hint(cv, t):
         put_text(cv, "层次感？", x + w / 2, y + h * 0.45, 130, tuple(AMBER), SERIF, anchor="mm", op=o, glow=0.3)
 
 
-# ------------------------------------------------------------------ 合成
+# ------------------------------------------------------------------ 合成（第5版：93.80 以后全部换成 v5.py）
+import v5
+v5.M = sys.modules[__name__]
+
+
 def frame(t):
     cv = np.ascontiguousarray(background(t))
-    cv = beat_doc(cv, t)
-    cv = beat_title(cv, t)
-    cv = beat_clips(cv, t)
-    cv = beat_see(cv, t)
-    beat_chart(cv, t)
-    beat_kuazhang_hint(cv, t)
-    beat_panel(cv, t)
-    cv = sum_fx(cv, t)
+    if t < 93.80:
+        cv = beat_doc(cv, t)
+        cv = beat_title(cv, t)
+    else:
+        if t < 101.55:
+            v5.sec_chai(cv, t)
+        v5.sec_tri(cv, t)
+        v5.sec_see(cv, t)
+        v5.sec_level(cv, t)
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
@@ -1043,9 +1052,32 @@ def render_range(a, b, out):
     enc.stdin.close(); enc.wait()
 
 
+def preview_audio(video, dst, a=T0, b=T1):
+    """口播在 v5.G1_AT / v5.G2_AT 停住（插静音），停顿里放原片的“十九八七”“六五”；最后四秒原片声压低垫在口播下面。
+    a, b 是成片时间（只预览一段时用）。"""
+    vo = os.path.join(ROOT, "我的部分音频.wav")
+    g1, g2 = v5.G1_AT, v5.G2_AT
+    fc = (f"[1:a]atrim={T0}:{g1},asetpts=N/SR/TB[p0];[1:a]atrim={g1}:{g2},asetpts=N/SR/TB[p1];"
+          f"[1:a]atrim={g2}:{v5.T1_OUT - v5.G1 - v5.G2 + 0.3},asetpts=N/SR/TB[p2];"
+          f"aevalsrc=0:d={v5.G1}:s=48000:c=stereo[s1];aevalsrc=0:d={v5.G2}:s=48000:c=stereo[s2];"
+          "[p0]aresample=48000,aformat=channel_layouts=stereo[q0];[p1]aresample=48000,aformat=channel_layouts=stereo[q1];"
+          "[p2]aresample=48000,aformat=channel_layouts=stereo[q2];"
+          "[q0][s1][q1][s2][q2]concat=n=5:v=0:a=1[vo];")
+    film = [(1.82, 5.05, g1, 1.0), (6.44, 8.40, g2 + v5.G1, 1.0), (8.40, 14.83, g2 + v5.G1 + v5.G2, 0.30)]
+    for i, (s0, s1, at, vol) in enumerate(film):
+        d = int(round((at - T0) * 1000))
+        fc += (f"[2:a]atrim={s0}:{s1},asetpts=N/SR/TB,aresample=48000,aformat=channel_layouts=stereo,"
+               f"afade=t=in:d=0.04,afade=t=out:st={s1 - s0 - 0.06}:d=0.06,volume={vol},adelay={d}|{d}[f{i}];")
+    fc += (f"[vo][f0][f1][f2]amix=inputs=4:normalize=0:duration=first,"
+           f"atrim={a - T0}:{b - T0},asetpts=N/SR/TB[aout]")
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", video, "-i", vo, "-i", P_CD, "-filter_complex", fc,
+                    "-map", "0:v", "-map", "[aout]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest", dst],
+                   check=True)
+
+
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第4版"
+    name = "第5版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
@@ -1064,10 +1096,7 @@ def main():
     open(lst, "w").write("".join(f"file 'chunk_{i}.mp4'\n" for i in range(n)))
     out = os.path.join(SEG, f"{name}.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out], check=True)
-    vo = os.path.join(ROOT, "我的部分音频.wav")
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", out, "-ss", str(T0), "-t", str(T1 - T0), "-i", vo,
-                    "-map", "0:v", "-map", "1:a", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", "-shortest",
-                    os.path.join(SEG, f"{name}_口播预览.mp4")], check=True)
+    preview_audio(out, os.path.join(SEG, f"{name}_口播预览.mp4"))
     print("done", out)
 
 
