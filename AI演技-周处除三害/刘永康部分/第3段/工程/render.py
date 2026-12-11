@@ -18,7 +18,7 @@ _spec = importlib.util.spec_from_file_location("r2", os.path.join(HERE, "..", ".
 r2 = importlib.util.module_from_spec(_spec); sys.modules["r2"] = r2; _spec.loader.exec_module(r2)
 r1 = r2.r1
 import track as TR
-import prag_track as PT
+import wl_track as WT
 F = r2.F
 from r2 import (W, H, FPS, L, place, place_c, put_text, draw_panel, cover, rr_fill, fnt, text, draw_line, shadow_alpha,
                 clamp, prog, eo, eio, eback, lerp, AMBER, CREAM, GREY, SERIF, SANS, SANSB, Reader, f32, tag, stamp,
@@ -61,7 +61,9 @@ def RR(name):
             "cd": (P_CD, W, H, CD_PRE),
             "cdw": (P_CD, W, H, CD_WIDE),
             "cd2": (P_CD, W, H, CD_PRE),                # 第二路特写（右侧小窗，和主画面同时用）
-            "pg": (PT.P_PRAG, W, H, ""), "pg2": (PT.P_PRAG, W, H, ""),   # 眼神演示（第二路用来慢放时做帧间混合）
+            "wa": (WT.P_WL, W, H, ""), "wa2": (WT.P_WL, W, H, ""),     # 眼神演示：鼓手（第二路用来慢放时做帧间混合）
+            "wb": (WT.P_WL, W, H, ""), "wb2": (WT.P_WL, W, H, ""),     # 眼神演示：老师
+            "wx": (WT.P_WL, W, H, ""),                                 # 交叉溶化用
         }[name])
     return RD[name]
 
@@ -417,28 +419,72 @@ def draw_653(cv, t):
         put_text(cv, n, x, 190, 130 if cur else 96, tuple(col), SERIF, anchor="mm", op=o, s_=k, glow=0.3 if cur else 0)
 
 
-# ------------------------------------------------------------------ 105.5–112.9：“看见”→ 眼神 = 情绪 + 视线（PRAGMATA 预告的眼睛特写）
-# 只用原预告 5.0 秒以后的画面（之前左上角有分级水印）。口播时间 → 原预告时间：
-#   闭眼段 0.44 倍慢放，6.566 猛地睁眼正好落在“看见”；7.5–7.95 眨眼并换景别；8.4–12.0 盯着镜头的一段 1.5 倍；
-#   12.0 眼睛往右下躲开，落在“视线”。
-SEE_MAP = [(105.55, 5.70), (107.47, 6.55), (109.30, 8.38), (111.68, 12.00), (112.95, 13.27)]
+# ------------------------------------------------------------------ 105.5–112.9：“看见”→ 眼神 = 情绪 + 视线（爆裂鼓手结尾的对视）
+# 片段时间（素材包/眼神演示/爆裂鼓手-眼神片段.mp4）：A 鼓手中近景（镜头往下摇，眼睛入画）0.65–2.78；B 老师眼睛特写 2.78–4.28；
+# C 鼓手特写含泪 4.28–5.62；D 老师特写 5.62–8.32；F 老师眯眼笑 9.78–10.78（10.4 以后糊，不用）。
+#   105.55–107.28 全屏 A（0.66 倍）→ 107.28–107.58 缩成左窗，右窗老师滑进来；
+#   107.49 “看见”：左窗换成 C，两道视线虚线箭头在两人眼睛之间来回；
+#   109.42–109.82 左窗退出，右窗放大成全屏，B 溶到 D（同一机位）；“眼神 = 情绪 + 视线”面板在下方；
+#   111.95 切到 F（老师眯眼笑），情绪值“审视”翻成“认可”，视线不变（还是盯住鼓手）。
 SEE_IN, SEE_OUT = 105.55, 112.90
-T_DUO = 111.95                                                 # 眼睛躲开（情绪、视线的值翻过去）
+T_DUO = 111.95                                                 # 切到老师眯眼笑（情绪翻牌）
+SP0, SP1 = 107.28, 107.58                                      # 进分屏
+EX0, EX1 = 109.42, 109.82                                      # 出分屏，老师放大成全屏
+XA = (107.43, 107.53)                                          # 左窗 A → C 交叉
+XB = (109.55, 109.69)                                          # B → D 交叉
+PANW, PANH, PANY = 880, 495, 250
+LRECT = (60, PANY, PANW, PANH)
+RRECT = (980, PANY, PANW, PANH)
+MAP_A = [(105.55, 1.50), (107.48, 2.77)]
+MAP_C = [(107.40, 4.29), (109.82, 5.60)]
+MAP_B = [(107.25, 2.80), (109.69, 4.26)]
+MAP_D = [(109.50, 5.64), (111.95, 8.02)]
+MAP_F = [(111.95, 9.82), (112.95, 10.38)]
 
 
-def see_src(t):
-    xs, ys = zip(*SEE_MAP)
+def _mp(m, t):
+    xs, ys = zip(*m)
     return float(np.interp(t, xs, ys))
 
 
-def see_frame(t):
-    src = see_src(t)
-    c = src - PT.PRAG_OFF
-    if t < SEE_MAP[1][0]:                                      # 慢放：相邻两帧混合，避免一卡一卡
-        a = math.floor(c * 60) / 60; f = c * 60 - math.floor(c * 60)
-        fa = f32(RR("pg").get(a)); fb = f32(RR("pg2").get(a + 1 / 60))
-        return fa * (1 - f) + fb * f, src
-    return f32(RR("pg").get(c)), src
+def wl_get(name, src, blend=True):
+    """片段时间 src 的帧（float32）；blend：相邻两帧按小数部分混合，慢放不一卡一卡。"""
+    a = math.floor(src * 60 + 1e-6) / 60; f = src * 60 - math.floor(src * 60 + 1e-6)
+    fa = f32(RR(name).get(a))
+    if not blend or f < 0.02:
+        return fa
+    fb = f32(RR(name + "2").get(a + 1 / 60))
+    return fa * (1 - f) + fb * f
+
+
+def lerp_rect(r0, r1, q):
+    return tuple(lerp(u, v, q) for u, v in zip(r0, r1))
+
+
+def put_rect(out, img, rect, op=1.0, rad=22):
+    x, y, w, h = rect
+    if w >= W - 0.5 and h >= H - 0.5 and abs(x) < 0.5 and abs(y) < 0.5:
+        out[:] = out * (1 - op) + img * op
+        return
+    wi, hi = max(4, int(round(w))), max(4, int(round(h)))
+    im = cv2.resize(img, (wi, hi), interpolation=cv2.INTER_AREA)
+    draw_panel(out, im, x, y, r=rad, op=op, border=0.18)
+
+
+def to_scr(P, rect):
+    x, y, w, h = rect
+    return np.array([x + P[0] * w / W, y + P[1] * h / H], np.float32)
+
+
+def eye_brk(out, L_, R_, d, rect, k, col, op, glow):
+    s = rect[2] / W
+    hw, hh = 0.26 * d * s * k, 0.13 * d * s * k
+    for P in (L_, R_):
+        q = to_scr(P, rect)
+        bx0 = max(rect[0] + 12, q[0] - hw); bx1 = min(rect[0] + rect[2] - 12, q[0] + hw)
+        by0 = max(rect[1] + 12, q[1] - hh); by1 = min(rect[1] + rect[3] - 12, q[1] + hh)
+        if bx1 - bx0 > 20 and by1 - by0 > 20:
+            brk(out, (bx0, by0, bx1, by1), 1.0, col, 40 * max(s, 0.6), 5 if s > 0.7 else 4, op, glow=glow)
 
 
 def roll(cv, old, new, q, x, y, size, col):
@@ -466,82 +512,129 @@ def arrow(cv, p0, p1, q, col, w=5, op=1.0):
 def beat_see(cv, t):
     if t < SEE_IN or t >= SEE_OUT:
         return cv
-    fr, src = see_frame(t)
     fi = eio(prog(t, SEE_IN, SEE_IN + 0.30))
     fo = 1 - eio(prog(t, SEE_OUT - 0.35, SEE_OUT))
-    out = fr.copy()
-    L_, R_, _ = PT.at(src)
-    d = float(np.linalg.norm(R_ - L_))
-    hw, hh = 0.26 * d, 0.13 * d
-    # 两只眼睛的框：闭眼时灰色、轻轻呼吸；“看见”一下弹开变琥珀色；“眼神”时再收一次
+    out = cv.copy()
     see = prog(t, T_KANJIAN, T_KANJIAN + 0.35)
-    k = 1.0 + 0.35 * (1 - eback(see, 1.8)) if see > 0 else 1.0 + 0.04 * math.sin(t * 4)
-    k2 = prog(t, T_YANSHEN, T_YANSHEN + 0.3)
-    if k2 > 0:
-        k *= 1 + 0.18 * (1 - eback(k2, 1.6))
     col = GREY_L * (1 - see) + AMBER * see
-    for P in (L_, R_):
-        bx0 = max(24.0, P[0] - hw * k); bx1 = min(W - 24.0, P[0] + hw * k)
-        brk(out, (bx0, P[1] - hh * k, bx1, P[1] + hh * k), eo(prog(t, SEE_IN + 0.2, SEE_IN + 0.6)),
-            col, 40, 5, 0.6 + 0.4 * see, glow=0.4 * see)
-    # “看见”：从两个瞳孔各扩散两圈
-    for j in range(2):
-        q = prog(t, T_KANJIAN + 0.05 + j * 0.18, T_KANJIAN + 0.75 + j * 0.18)
-        if 0 < q < 1:
-            for P in (L_, R_):
-                r = lerp(0.08, 0.42, eo(q)) * d
-                ring = [(P[0] + r * math.cos(a), P[1] + r * 0.62 * math.sin(a)) for a in np.linspace(0, 2 * math.pi, 73)]
-                draw_line(out, ring, 4, AMBER, (1 - q) * 0.9, glow=0.4)
+    sp = eio(prog(t, SP0, SP1)); ex = eio(prog(t, EX0, EX1))
+    # ---- 左：鼓手（A 全屏 → 左窗；“看见”时换成 C 特写）
+    if t < EX1:
+        if t < XA[1]:
+            sa = _mp(MAP_A, t); fa = wl_get("wa", min(sa, 2.775))
+            if t > XA[0]:
+                x = eio(prog(t, *XA)); fa = fa * (1 - x) + wl_get("wx", _mp(MAP_C, t), False) * x
+            srcA = sa if t < XA[0] + 0.05 else _mp(MAP_C, t)
+        else:
+            srcA = _mp(MAP_C, t); fa = wl_get("wa", srcA)
+        rect = lerp_rect((0, 0, W, H), LRECT, sp)
+        rect = (rect[0] - 1000 * ex, rect[1], rect[2], rect[3])
+        put_rect(out, fa, rect, op=1 - ex, rad=22 * sp)
+        L_, R_, d = WT.at(srcA)
+        bo = eo(prog(t, 106.15, 106.55)) * (1 - ex)
+        k = 1.0 + 0.35 * (1 - eback(see, 1.8)) if see > 0 else 1.0 + 0.04 * math.sin(t * 4)
+        if bo > 0 and np.isfinite(d):
+            eye_brk(out, L_, R_, d, rect, k, col, (0.6 + 0.4 * see) * bo, 0.4 * see)
+        A_eyes = (to_scr(L_, rect), to_scr(R_, rect), d * rect[2] / W)
+        lo = eo(prog(t, SP1 - 0.05, SP1 + 0.25)) * (1 - ex)
+        if lo > 0:
+            lay = tag("鼓手", False, 56)
+            place(out, lay, rect[0] + rect[2] / 2 - lay.w / 2, PANY + PANH + 22, 1.0, lo)
+    # ---- 右：老师（B 右窗 → 放大成全屏 D → 111.95 切 F）
+    if t >= SP0:
+        if t < XB[0]:
+            srcB = _mp(MAP_B, t); fb = wl_get("wb", srcB)
+        elif t < XB[1]:
+            x = eio(prog(t, *XB)); srcB = _mp(MAP_D, t) if x > 0.5 else _mp(MAP_B, t)
+            fb = wl_get("wb", _mp(MAP_B, t), False) * (1 - x) + wl_get("wx", _mp(MAP_D, t), False) * x
+        elif t < T_DUO:
+            srcB = _mp(MAP_D, t); fb = wl_get("wb", srcB, False)
+        else:
+            srcB = _mp(MAP_F, t); fb = wl_get("wb", srcB)
+        slide = eo(prog(t, SP0 + 0.02, SP1 + 0.02))
+        rect = (RRECT[0] + (1 - slide) * 980, RRECT[1], RRECT[2], RRECT[3])
+        rect = lerp_rect(rect, (0, 0, W, H), ex)
+        put_rect(out, fb, rect, op=1.0, rad=22 * (1 - ex))
+        L2, R2, d2 = WT.at(srcB)
+        s2 = rect[2] / W
+        k = 1.0 + 0.35 * (1 - eback(see, 1.8)) if see > 0 else 1.0 + 0.04 * math.sin(t * 4)
+        k2 = prog(t, T_YANSHEN, T_YANSHEN + 0.3)
+        if k2 > 0:
+            k *= 1 + 0.18 * (1 - eback(k2, 1.6))
+        if np.isfinite(d2):
+            eye_brk(out, L2, R2, d2, rect, k, col, (0.6 + 0.4 * see) * slide, 0.4 * see)
+        lo = eo(prog(t, SP1 - 0.05, SP1 + 0.25)) * (1 - ex)
+        if lo > 0:
+            lay = tag("老师", False, 56)
+            place(out, lay, rect[0] + rect[2] / 2 - lay.w / 2, PANY + PANH + 22, 1.0, lo)
+        # ---- “看见”：两道视线在两人眼睛之间一来一回，两圈波纹
+        if t < EX1 and t >= T_KANJIAN:
+            go = 1 - eio(prog(t, EX0 - 0.15, EX0 + 0.10))
+            a0, a1, ad = A_eyes
+            b0, b1, bd = to_scr(L2, rect), to_scr(R2, rect), d2 * s2
+            pa = np.array([a1[0] + 0.30 * ad, (a0[1] + a1[1]) / 2])          # 鼓手右眼框外
+            pb = np.array([b0[0] - 0.30 * bd, (b0[1] + b1[1]) / 2])          # 老师左眼框外
+            for j, (p0, p1, dy) in enumerate([(pa, pb, -20), (pb, pa, 20)]):
+                q = eo(prog(t, T_KANJIAN + 0.06 + j * 0.16, T_KANJIAN + 0.40 + j * 0.16))
+                if q > 0 and go > 0:
+                    arrow(out, (p0[0], p0[1] + dy), (p1[0], p1[1] + dy), q, AMBER, 5, go)
+            for j in range(2):
+                q = prog(t, T_KANJIAN + 0.05 + j * 0.18, T_KANJIAN + 0.75 + j * 0.18)
+                if 0 < q < 1:
+                    for P, dd in ((a0, ad), (a1, ad), (b0, bd), (b1, bd)):
+                        r = lerp(0.08, 0.42, eo(q)) * dd
+                        ring = [(P[0] + r * math.cos(u), P[1] + r * 0.62 * math.sin(u)) for u in np.linspace(0, 2 * math.pi, 73)]
+                        draw_line(out, ring, 4, AMBER, (1 - q) * 0.9, glow=0.4)
     o, ks = stamp(t, T_KANJIAN, 0.24, 0.2)
-    o *= 1 - eio(prog(t, T_YANSHEN - 0.4, T_YANSHEN - 0.1))
+    o *= 1 - eio(prog(t, EX0 - 0.15, EX0 + 0.15))
     if o > 0:
-        put_text(out, "看见", 1720, 150, 170, tuple(AMBER), SERIF, vertical=True, op=o, s_=ks, glow=0.3)
-    # 公式面板：眼神 = 情绪 + 视线
+        put_text(out, "看见", 960, 135, 170, tuple(AMBER), SERIF, anchor="mm", op=o, s_=ks, glow=0.3)
+    # ---- 公式面板（放在下方，眼睛在画面上半）：眼神 = 情绪 + 视线
     po = eo(prog(t, T_YANSHEN - 0.05, T_YANSHEN + 0.25))
     if po > 0:
-        PX0, PY0, PH_ = 380, 40, 300
+        DY = 560
+        PX0, PY0, PH_ = 380, 40 + DY, 300
         g1 = eio(prog(t, T_QINGXU - 0.15, T_QINGXU + 0.10)); g2 = eio(prog(t, T_SHIXIAN - 0.25, T_SHIXIAN + 0.05))
-        PW_ = int(lerp(lerp(440, 760, g1), 1160, g2))           # 面板随着公式一项项长出来
+        PW_ = int(lerp(lerp(440, 760, g1), 1160, g2))
         m = rr_fill(PW_, PH_, 36)
         place(out, L(np.zeros((PH_, PW_, 3), np.float32), m * 0.62), PX0, PY0, op=po)
         o, k_ = stamp(t, T_YANSHEN, 0.24, 0.15)
-        put_text(out, "眼神", 440, 78, 120, tuple(CREAM), SERIF, op=o, s_=k_)
-        put_text(out, "=", 700, 88, 110, tuple(GREY_L), SERIF, op=eo(prog(t, T_YANSHEN + 0.25, T_YANSHEN + 0.45)))
-        for lab, t0, cx, v0, v1 in [("情绪", T_QINGXU, 940, "好奇", "心虚"), ("视线", T_SHIXIAN, 1330, "直视镜头", "往下躲开")]:
+        put_text(out, "眼神", 440, 78 + DY, 120, tuple(CREAM), SERIF, op=o, s_=k_)
+        put_text(out, "=", 700, 88 + DY, 110, tuple(GREY_L), SERIF, op=eo(prog(t, T_YANSHEN + 0.25, T_YANSHEN + 0.45)))
+        for lab, t0, cx, v0, v1 in [("情绪", T_QINGXU, 940, "审视", "认可"), ("视线", T_SHIXIAN, 1330, "盯住鼓手", "盯住鼓手")]:
             o, k_ = stamp(t, t0, 0.22, 0.25)
             if o <= 0:
                 continue
             lay = tag(lab, True, 92)
-            place(out, lay, cx - lay.w * k_ / 2, 86 + lay.h * (1 - k_) / 2, k_, o)
+            place(out, lay, cx - lay.w * k_ / 2, 86 + DY + lay.h * (1 - k_) / 2, k_, o)
             vo = eo(prog(t, t0 + 0.12, t0 + 0.40))
             if vo > 0:
-                roll(out, v0, v1, prog(t, T_DUO, T_DUO + 0.30), cx, 86 + lay.h + 18, 54, tuple(CREAM))
+                if v0 == v1:
+                    put_text(out, v0, cx, 86 + DY + lay.h + 18, 54, tuple(CREAM), SANSB, anchor="mt", op=vo, shadow=0.7)
+                else:
+                    roll(out, v0, v1, prog(t, T_DUO, T_DUO + 0.30), cx, 86 + DY + lay.h + 18, 54, tuple(CREAM))
         if prog(t, T_SHIXIAN - 0.2, T_SHIXIAN) > 0:
-            put_text(out, "+", 1135, 96, 100, tuple(GREY_L), SERIF, op=eo(prog(t, T_SHIXIAN - 0.2, T_SHIXIAN)))
-    # 情绪：沿上眼睑描一道弧（睁大 → 好奇；眼皮垂下 → 心虚，弧跟着瞳孔走）
-    q = eo(prog(t, T_QINGXU + 0.05, T_QINGXU + 0.45))
-    lid = eio(prog(t, T_DUO - 0.10, T_DUO + 0.35))              # 眼皮垂下：弧压低、压扁
-    if q > 0:
-        for P in (L_, R_):
-            r = 0.17 * d
-            arc = [(P[0] + r * 1.25 * math.cos(a), P[1] - 0.02 * d + 0.07 * d * lid - r * (1 - 0.6 * lid) * math.sin(a))
-                   for a in np.linspace(math.radians(160), math.radians(20), 40)]
-            draw_line(out, partial(arc, q), 5, AMBER, 0.95, glow=0.4)
-    # 视线：瞳孔射出箭头，先指向镜头（往外扩一个小十字），躲开以后指向右下
-    q = eo(prog(t, T_SHIXIAN + 0.05, T_SHIXIAN + 0.35))
-    if q > 0:
-        duo = eio(prog(t, T_DUO, T_DUO + 0.35))
-        for P in (L_, R_):
-            if duo < 1:                                         # 直视镜头：瞳孔上的准星
-                r = 0.07 * d * (1 + 0.3 * (1 - q))
+            put_text(out, "+", 1135, 96 + DY, 100, tuple(GREY_L), SERIF, op=eo(prog(t, T_SHIXIAN - 0.2, T_SHIXIAN)))
+    # 情绪：沿上眼睑描一道弧（审视 → 认可：眯眼笑，弧压低、压扁）；视线：瞳孔上的准星（一直盯着鼓手）
+    if t >= EX1:
+        L2, R2, d2 = WT.at(srcB)
+        q = eo(prog(t, T_QINGXU + 0.05, T_QINGXU + 0.45))
+        lid = eio(prog(t, T_DUO, T_DUO + 0.35))
+        if q > 0:
+            for P in (L2, R2):
+                r = 0.17 * d2
+                arc = [(P[0] + r * 1.25 * math.cos(a), P[1] - 0.02 * d2 + 0.06 * d2 * lid - r * (1 - 0.55 * lid) * math.sin(a))
+                       for a in np.linspace(math.radians(160), math.radians(20), 40)]
+                draw_line(out, partial(arc, q), 5, AMBER, 0.95, glow=0.4)
+        q = eo(prog(t, T_SHIXIAN + 0.05, T_SHIXIAN + 0.35))
+        if q > 0:
+            for P in (L2, R2):
+                r = 0.07 * d2 * (1 + 0.3 * (1 - q))
                 for a in range(4):
                     ang = a * math.pi / 2
                     draw_line(out, [(P[0] + r * math.cos(ang), P[1] + r * math.sin(ang)),
-                                    (P[0] + 1.8 * r * math.cos(ang), P[1] + 1.8 * r * math.sin(ang))], 4, AMBER, q * (1 - duo), glow=0.3)
-            if duo > 0:
-                arrow(out, (P[0] + 0.05 * d, P[1] + 0.04 * d), (P[0] + 0.30 * d, P[1] + 0.22 * d), duo, AMBER, 5, 1.0)
-    out = cv * (1 - fi * fo) + out * (fi * fo)
-    return out
+                                    (P[0] + 1.8 * r * math.cos(ang), P[1] + 1.8 * r * math.sin(ang))], 4, AMBER, q, glow=0.3)
+    return cv * (1 - fi * fo) + out * (fi * fo)
 
 
 # ------------------------------------------------------------------ 112.8–131.9：层次感 —— 左边力度曲线（十 → 一），右边原片
@@ -923,7 +1016,7 @@ def render_range(a, b, out):
 
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第2版"
+    name = "第3版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
