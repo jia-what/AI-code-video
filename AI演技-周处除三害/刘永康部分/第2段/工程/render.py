@@ -6,7 +6,7 @@
 时间一律用“口播时间”（音频 0 秒 = 0），第 2 段第 0 帧 = 23.00 秒。
 复用第 1 段的合成/文字工具（../../第1段/工程/render.py）。
 """
-import os, sys, math, functools, subprocess
+import os, sys, math, functools, subprocess, contextlib
 import numpy as np, cv2
 from PIL import Image, ImageDraw
 
@@ -17,6 +17,7 @@ import importlib.util
 _spec = importlib.util.spec_from_file_location("r1", os.path.join(HERE, "..", "..", "第1段", "工程", "render.py"))
 r1 = importlib.util.module_from_spec(_spec); sys.modules["r1"] = r1; _spec.loader.exec_module(r1)
 import ink as I
+import face as F
 from r1 import (W, H, FPS, L, place, place_c, put_text, draw_panel, cover, rr_fill, rr_ring, fnt, text,
                     draw_line, shadow_alpha, clamp, prog, eo, eio, eback, lerp, AMBER, CREAM, GREY, SERIF, SANS,
                     SANSB, Reader)
@@ -43,12 +44,11 @@ T_CHADIAN, T_BAOCHOU = 28.92, 31.77
 T_SHAWAN, T_SUOYOU, T_XINAO = 32.46, 33.80, 35.36
 T_ZHECAI, T_DAKAI, T_HAOXIN, T_10MIAO = 35.75, 36.30, 37.58, 38.38
 T_RUGUO, T_XIECHENG = 39.29, 40.97
-TYPE1 = [(41.58, "他"), (41.79, "轻"), (41.94, "蔑"), (42.18, "、"), (42.35, "戏"), (42.54, "谑"), (42.72, "地"),
-         (42.89, "开"), (43.00, "始"), (43.07, "倒"), (43.20, "数"), (43.42, "，"), (43.60, "越"), (43.75, "喊"),
-         (43.88, "越"), (44.00, "大"), (44.12, "声")]
+CD_IN, CD_LEN = 26.20, 14.95          # 口播 26.20 = 倒计时原片 0.00，1 倍速放完（十到一一个不少）
+QM_IN, QM_LEN = 41.15, 5.04           # 原片放完接 AI 复刻片，也是 1 倍速（可直接铺它的原声）
+WIPE0, WIPE1 = 41.02, 41.52           # 扫描线衔接
 T_AIZHI, T_KEBAN, T_JIANGYING = 44.45, 45.83, 46.31
 T_FANGUAN = 47.34
-KW = [("胜券在握", 48.82, 0.10), ("狡黠", 50.00, 6.30), ("愤怒", 50.95, 12.14), ("漫不经心", 51.59, 8.62)]
 T_YINWEI, T_SHENPAN, T_ZHENGYI = 52.81, 54.71, 55.77
 T_ZHEJIU, T_KAIPAI, T_DONGJI = 56.45, 57.76, 59.40
 T_Q = [61.63, 62.44, 62.96]; T_JIFEN = 63.14
@@ -56,6 +56,7 @@ T_DAN = 63.76
 TYPE2 = [(66.05, "哭"), (66.38, "得"), (66.48, "很"), (66.66, "大"), (66.80, "声")]
 T_SEND, T_AIJIU, T_MAX = 66.97, 67.74, 69.00
 T_KEZAN, T_NAXIANG = 69.38, 71.04
+T_QBLANK = [70.47, 71.04, 71.85]
 T_AI, T_WUSUO, T_AIYA = 72.12, 73.45, 74.28
 T_DIU, T_PIANDUAN, T_ZHENGJI = 75.32, 76.11, 76.77
 T_RANG, T_STEPS = 77.67, [78.64, 79.72, 81.11]
@@ -232,162 +233,100 @@ def text_wipe(cv, s, x, y, size, color, frac, path=SERIF, op=1.0, shadow=0.55):
     place(cv, lay, x - pad, y - pad, op=op)
 
 
-# ------------------------------------------------------------------ 剧本纸
-PG = (370, 40, 1180, 820)          # x, y, w, h（底边 860，避开字幕带）
-
-
-@functools.lru_cache(maxsize=4)
-def page_base(label):
-    w, h = PG[2], PG[3]; S = 2
-    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 14 * S, fill=(246, 239, 224, 255))
-    d.text((60 * S, 46 * S), "剧本｜倒计时那场戏", font=fnt(SANS, 52 * S), fill=(150, 130, 105, 255))
-    d.text((60 * S, 140 * S), "陈桂林：时间差不多咯。", font=fnt(SANS, 56 * S), fill=(60, 52, 44, 255))
-    d.text((60 * S, 220 * S), "（开始倒数）十——九——八——", font=fnt(SANS, 56 * S), fill=(60, 52, 44, 255))
-    d.line((60 * S, 330 * S, (w - 60) * S, 330 * S), fill=(214, 196, 168, 255), width=2 * S)
-    if label:
-        d.text((60 * S, 356 * S), "开拍前想清楚：", font=fnt(SANSB, 52 * S), fill=(160, 100, 30, 255))
-    return rgba(im.resize((w, h), Image.LANCZOS))
-
-
-QS = ["① 什么反应？", "② 为什么？", "③ 演到几分？"]
-Q_Y = [440, 545, 650]
-
-
-@functools.lru_cache(maxsize=4)
-def page_full(blanks, gauge):
-    """完成态的剧本页（滑入滑出时用）。"""
-    base = page_base(True)
-    pg = base.p.copy(); alpha = base.a.copy()          # 在页面坐标里画字（临时把画布尺寸换成页面）
-    old_W, old_H = r1.W, r1.H
-    r1.W, r1.H = PG[2], PG[3]
+# ------------------------------------------------------------------ 通用：旋转贴图 / 局部画布 / 折线
+@contextlib.contextmanager
+def canvas_size(w, h):
+    """临时把第1段工具的画布尺寸换成 w×h（在卡片、纸页自己的坐标里画字画线）。"""
+    old = r1.W, r1.H
+    r1.W, r1.H = w, h
     try:
-        for i, q in enumerate(QS):
-            put_text(pg, q, 60, Q_Y[i], 72, INKC, SERIF, shadow=0)
-            if blanks:
-                tw = fnt(SERIF, 72).getlength(q)
-                draw_line(pg, [(60 + tw + 30, Q_Y[i] + 82), (60 + tw + 270, Q_Y[i] + 82)], 4, I.BRN.astype(np.float32))
-        if gauge:
-            draw_gauge(pg, 0, 0, 6.0, 1.0)
+        yield
     finally:
-        r1.W, r1.H = old_W, old_H
-    return L(pg, alpha)
+        r1.W, r1.H = old
 
 
-GX, GY, GW = 640, 742, 470          # 刻度尺（页面坐标）
-
-
-def draw_gauge(cv, ox, oy, val, op):
-    col = np.array([120, 100, 80], np.float32) / 255
-    x0, y0 = ox + GX, oy + GY
-    draw_line(cv, [(x0, y0), (x0 + GW, y0)], 4, col, op)
-    for k in range(11):
-        x = x0 + GW * k / 10
-        draw_line(cv, [(x, y0 - 12), (x, y0 + 12)], 3, col, op)
-    x = x0 + GW * val / 10
-    pts = np.array([[x, y0 - 18], [x - 20, y0 - 52], [x + 20, y0 - 52]], np.float32)
-    tri = np.zeros((70, 60), np.float32)
-    cv2.fillPoly(tri, [((pts - [x - 30, y0 - 60]) * 16).astype(np.int32)], 1.0, cv2.LINE_AA, shift=4)
-    place(cv, L(tri[..., None] * AMBER, tri), x - 30, y0 - 60, op=op)
-    put_text(cv, f"{val:.0f} 分", x, y0 - 128, 56, BRNC, SANSB, anchor="mt", op=op, shadow=0)
-
-
-def page_at(cv, x, y, op, label=True, blanks=False, gauge=False, sx=1.0):
-    lay = page_full(blanks, gauge) if label else page_base(False)
-    if sx < 0.999:
-        lay = scaled(lay, max(sx, 0.002), 1.0)
-        x = x + PG[2] * (1 - sx) / 2
-    sa, pad = shadow_alpha(PG[2], PG[3], 14)
-    if sx >= 0.999:
-        place(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * 0.55), x - pad, y - pad + 18, op=op)
-    place(cv, lay, x, y, op=op)
-
-
-# ------------------------------------------------------------------ 对话窗口
-CH = (210, 60, 1500, 820)          # x, y, w, h（底边 880）
-IN_Y = CH[3] - 140                 # 输入框（窗口坐标）
-
-
-@functools.lru_cache(maxsize=4)
-def chat_base(glow):
-    x0, y0, w, h = CH; S = 2
-    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 26 * S, fill=(30, 29, 28, 250), outline=(72, 68, 62, 255), width=2 * S)
-    d.rounded_rectangle((0, 0, w * S - 1, 84 * S), 26 * S, fill=(40, 38, 36, 255))
-    d.rectangle((2 * S, 60 * S, w * S - 3, 84 * S), fill=(40, 38, 36, 255))
-    for i, c in enumerate([(236, 106, 94), (244, 190, 80), (98, 196, 98)]):
-        d.ellipse(((30 + i * 36) * S, 28 * S, (54 + i * 36) * S, 52 * S), fill=c + (255,))
-    d.text((w * S / 2, 42 * S), "和 AI 对话", font=fnt(SANS, 34 * S), fill=(200, 194, 186, 255), anchor="mm")
-    d.rounded_rectangle((40 * S, IN_Y * S, (w - 40) * S, (h - 36) * S), 22 * S, fill=(44, 42, 40, 255),
-                        outline=(240, 168, 72, 255) if glow else (84, 80, 74, 255), width=3 * S)
-    return rgba(im.resize((w, h), Image.LANCZOS))
-
-
-def chat_at(cv, dx, dy, op, glow=0.0, s=1.0):
-    x, y = CH[0] + dx, CH[1] + dy
-    if s != 1.0:
-        x += CH[2] * (1 - s) / 2; y += CH[3] * (1 - s) / 2
-    sa, pad = shadow_alpha(CH[2], CH[3], 26)
-    place(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * 0.55), x - pad * s, y - pad * s + 18, s, op)
-    place(cv, chat_base(False), x, y, s, op)
-    if glow > 0.003:
-        place(cv, chat_base(True), x, y, s, op * glow)
-
-
-@functools.lru_cache(maxsize=8)
-def bubble(s):
-    S = 2; f = fnt(SANS, 60 * S); tw = f.getlength(s) / S
-    w, h = int(tw + 90), 110
-    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 30 * S, fill=(240, 168, 72, 255))
-    d.text((45 * S, h * S / 2), s, font=f, fill=(30, 24, 18, 255), anchor="lm")
-    return rgba(im.resize((w, h), Image.LANCZOS))
-
-
-@functools.lru_cache(maxsize=2)
-def avatar(r=36):
-    S = 2; im = Image.new("RGBA", (r * 2 * S, r * 2 * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.ellipse((0, 0, r * 2 * S - 1, r * 2 * S - 1), fill=(240, 168, 72, 255))
-    d.text((r * S, r * S), "AI", font=fnt(SANSB, int(r * 0.9) * S), fill=(30, 24, 18, 255), anchor="mm")
-    return rgba(im.resize((r * 2, r * 2), Image.LANCZOS))
-
-
-@functools.lru_cache(maxsize=2)
-def ring_layer(r, bw):
-    S = 2; im = Image.new("RGBA", (r * 2 * S + 8, r * 2 * S + 8), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.ellipse((4, 4, r * 2 * S + 3, r * 2 * S + 3), outline=(240, 168, 72, 255), width=bw * S)
-    return rgba(im.resize((r * 2 + 4, r * 2 + 4), Image.LANCZOS))
-
-
-@functools.lru_cache(maxsize=4)
-def attach_card(label, stack):
-    S = 2; w, h = 300, 150
-    im = Image.new("RGBA", ((w + 24) * S, (h + 24) * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    layers = [(16, 16), (8, 8), (0, 0)] if stack else [(0, 0)]
-    for k, (ox, oy) in enumerate(layers):
-        shade = 236 - 18 * (len(layers) - 1 - k)
-        d.rounded_rectangle((ox * S, oy * S, (ox + w) * S, (oy + h) * S), 16 * S, fill=(shade, shade - 6, shade - 20, 255),
-                            outline=(200, 186, 160, 255), width=2 * S)
-    # 页面小图标：几行横线
-    for i in range(4):
-        d.line(((28) * S, (34 + i * 22) * S, (28 + (70 if i else 50)) * S, (34 + i * 22) * S), fill=(160, 140, 112, 255), width=4 * S)
-    d.text((118 * S, h * S / 2), label, font=fnt(SANSB, 52 * S), fill=(60, 50, 40, 255), anchor="lm")
-    return rgba(im.resize((w + 24, h + 24), Image.LANCZOS))
-
-
-def check_mark(cv, x, y, p, op=1.0):
-    if p <= 0:
+def place_rot(cv, lay, cx, cy, s=1.0, ang=0.0, op=1.0):
+    """以 (cx,cy) 为中心缩放 s、旋转 ang 度（逆时针为正）贴上去。"""
+    if lay is None or op <= 0.003 or s <= 0.01:
         return
-    pts = [(x, y + 26), (x + 20, y + 48), (x + 58, y + 2)]
-    q = eo(p)
-    if q < 0.4:
-        a = q / 0.4; pp = [pts[0], (lerp(pts[0][0], pts[1][0], a), lerp(pts[0][1], pts[1][1], a))]
-    else:
-        a = (q - 0.4) / 0.6; pp = [pts[0], pts[1], (lerp(pts[1][0], pts[2][0], a), lerp(pts[1][1], pts[2][1], a))]
-    draw_line(cv, pp, 9, AMBER, op)
+    if s < 0.8:                                          # 先面积缩小，避免细字闪烁
+        lay = scaled(lay, s); s = 1.0
+    if abs(ang) < 0.05:
+        place_c(cv, lay, cx, cy, s, op); return
+    h, w = lay.h, lay.w
+    a = math.radians(ang); c, sn = abs(math.cos(a)) * s, abs(math.sin(a)) * s
+    bw, bh = w * c + h * sn, w * sn + h * c
+    X0, Y0 = max(0, int(math.floor(cx - bw / 2)) - 2), max(0, int(math.floor(cy - bh / 2)) - 2)
+    X1, Y1 = min(r1.W, int(math.ceil(cx + bw / 2)) + 2), min(r1.H, int(math.ceil(cy + bh / 2)) + 2)
+    if X1 <= X0 or Y1 <= Y0:
+        return
+    M = cv2.getRotationMatrix2D((w / 2, h / 2), ang, s)
+    M[0, 2] += cx - X0 - w / 2; M[1, 2] += cy - Y0 - h / 2
+    P = cv2.warpAffine(lay.p, M, (X1 - X0, Y1 - Y0), flags=cv2.INTER_LINEAR)
+    A = cv2.warpAffine(lay.a, M, (X1 - X0, Y1 - Y0), flags=cv2.INTER_LINEAR)
+    reg = cv[Y0:Y1, X0:X1]
+    reg *= (1 - A * op)[..., None]
+    reg += P * op
 
 
-# ------------------------------------------------------------------ 各拍
+def partial(pts, q):
+    """折线按长度画出前 q（0..1）。"""
+    pts = np.asarray(pts, np.float32)
+    if q >= 1:
+        return pts
+    seg = np.linalg.norm(np.diff(pts, axis=0), axis=1)
+    cum = np.concatenate([[0], np.cumsum(seg)])
+    L_ = cum[-1] * q
+    k = int(np.searchsorted(cum, L_, side="right"))
+    if k <= 0:
+        return pts[:1]
+    if k >= len(pts):
+        return pts
+    f = (L_ - cum[k - 1]) / max(seg[k - 1], 1e-6)
+    return np.vstack([pts[:k], pts[k - 1] + (pts[k] - pts[k - 1]) * f])
+
+
+def brk(cv, box, p, col, L_=34, w=4, op=1.0, glow=0.3):
+    """四角框（可选颜色）。"""
+    if p <= 0 or op <= 0:
+        return
+    x0, y0, x1, y1 = box
+    l = L_ * eo(p)
+    for (px, py, sx, sy) in [(x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)]:
+        draw_line(cv, [(px + sx * l, py), (px, py), (px, py + sy * l)], w, col, op, glow=glow)
+
+
+def view(img_u8, tw, th, cx, cy, s):
+    """以源图 (cx,cy) 为中心、缩放 s 取 tw×th 的画面（float32）。"""
+    tw, th = int(round(tw)), int(round(th))
+    img = img_u8
+    if s < 0.9:
+        ih, iw = img.shape[:2]
+        img = cv2.resize(img, (max(2, int(round(iw * s))), max(2, int(round(ih * s)))), interpolation=cv2.INTER_AREA)
+        cx, cy, s = cx * img.shape[1] / iw, cy * img.shape[0] / ih, 1.0
+    M = np.float32([[s, 0, tw / 2 - cx * s], [0, s, th / 2 - cy * s]])
+    return cv2.warpAffine(img, M, (tw, th), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REPLICATE).astype(np.float32) / 255
+
+
+def clamp_center(cx, cy, s, tw, th, iw, ih):
+    hw, hh = tw / (2 * s), th / (2 * s)
+    return clamp(cx, hw, iw - hw), clamp(cy, hh, ih - hh)
+
+
+@functools.lru_cache(maxsize=32)
+def face_center(clip, s0, s1):
+    pts, fps = F.load()[clip]
+    i0, i1 = int(s0 * fps), max(int(s0 * fps) + 1, int(s1 * fps))
+    sub = pts[i0:i1]
+    sub = sub[~np.isnan(sub[:, 0, 0])]
+    c = (sub.min(1) + sub.max(1)) / 2
+    return float(np.median(c[:, 0])), float(np.median(c[:, 1]))
+
+
+GREY_L = np.array([0.80, 0.78, 0.75], np.float32)
+
+
+# ------------------------------------------------------------------ 标题
 def beat_title(cv, t):
     """23.00–26.20：金线分开成纸边 → PV 插画标题 → 墨从眼睛化开露出原片。"""
     if t >= 26.20:
@@ -426,23 +365,13 @@ def beat_title(cv, t):
     return out
 
 
-# 原片剪辑表：(口播起, 口播止, 原片入点, 速度)
-STORY = [(26.20, 27.95, 0.00, 0.97),   # A 时间差不多咯
-         (27.95, 30.60, 1.77, 0.98),   # B 十、九、八
-         (30.60, 32.46, 5.37, 1.00),   # D 七、六（冷笑）
-         (32.46, 33.80, 7.60, 0.72),   # E 满地的人，他站在中间
-         (33.80, 35.75, 10.65, 0.74),  # H 白衣信众
-         (35.75, 36.30, 8.60, 1.00),   # F 四
-         (36.30, 38.38, 12.14, 1.00),  # I 二（嘶吼）
-         (38.38, 40.20, 4.43, 0.95)]   # C 人群逃跑（39.3 后定格）
+# ------------------------------------------------------------------ 原片倒计时（线性 1 倍速，不跳数，方便后期铺原声）
 CHAIN = [("差点被弄死", T_CHADIAN), ("回来报仇", T_BAOCHOU), ("全员被洗脑", T_XINAO), ("“好心”给10秒", T_10MIAO)]
+BIGWORDS = [("倒数", T_DAOSHU, 29.40), ("报仇", T_BAOCHOU, 32.40), ("洗脑", T_XINAO, 36.25)]
 
 
-def story_src(t):
-    for a, b, s0, sp in STORY:
-        if a <= t < b:
-            return min(s0 + (t - a) * sp, 5.30 if s0 == 4.43 else 99)
-    return 5.30
+def cd_src(t):
+    return clamp(t - CD_IN, 0.0, CD_LEN)
 
 
 def chain_layout(n, y=54, x=90):
@@ -454,33 +383,19 @@ def chain_layout(n, y=54, x=90):
     return pos
 
 
-def draw_chain(cv, t, op=1.0, mode=0.0, squash=0.0):
-    """mode 0→1：从左上一行移到画面中间一行；squash 0→1：挤进输入框。"""
+def draw_chain(cv, t, op=1.0):
     n = sum(1 for _, t0 in CHAIN if t >= t0 - 0.02)
     if n == 0 or op <= 0:
         return
     pos = chain_layout(n)
-    tot = pos[-1][0] + pos[-1][2] - pos[0][0]
-    shift_x = (W - tot) / 2 - pos[0][0]
     for i in range(n):
         x, y, w, h = pos[i]
-        lay = tag(CHAIN[i][0], i == n - 1 and mode < 0.5)
-        if mode > 0:
-            x = x + shift_x * mode; y = lerp(y, 250, mode)
-        s = 1.0; o = op
+        lay = tag(CHAIN[i][0], i == n - 1)
         pi = eo(prog(t, CHAIN[i][1] - 0.02, CHAIN[i][1] + 0.26))
-        s *= 0.85 + 0.15 * pi; o *= pi
-        if squash > 0:
-            cx, cy = x + w / 2, y + h / 2
-            cx = lerp(cx, 960, squash); cy = lerp(cy, 525, squash)
-            s *= 1 - 0.75 * squash; o *= 1 - squash
-            x, y = cx - w / 2, cy - h / 2
+        s = 0.85 + 0.15 * pi; o = op * pi
         place(cv, lay, x + w * (1 - s) / 2, y + h * (1 - s) / 2, s, o)
         if i < n - 1:
-            nx = pos[i + 1][0] + (shift_x * mode if mode > 0 else 0)
             ao = o * eo(prog(t, CHAIN[i + 1][1] - 0.02, CHAIN[i + 1][1] + 0.26))
-            if squash > 0:
-                ao *= 0
             put_text(cv, "→", x + w + 14, y + 6, 56, tuple(AMBER), SANSB, op=ao, shadow=0.6)
 
 
@@ -489,8 +404,7 @@ def ring_timer(cv, t, cx=1560, cy=470, R0=190):
     if p <= 0:
         return
     left = 1 - 0.12 * prog(t, T_10MIAO + 0.40, 40.2)
-    ex = 1 - eio(prog(t, 39.30, 39.62))
-    op = p * ex
+    op = p * (1 - eio(prog(t, 39.30, 39.62)))
     S = 2; im = Image.new("RGBA", (R0 * 2 * S + 40, R0 * 2 * S + 40), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
     c = R0 * S + 20
     d.ellipse((c - R0 * S, c - R0 * S, c + R0 * S, c + R0 * S), outline=(255, 255, 255, 60), width=10 * S)
@@ -501,31 +415,14 @@ def ring_timer(cv, t, cx=1560, cy=470, R0=190):
     put_text(cv, "秒钟逃命", cx, cy + 300, 76, tuple(AMBER), SERIF, anchor="mm", op=op * eo(prog(t, 38.98, 39.20)))
 
 
-BIGWORDS = [("倒数", T_DAOSHU, 29.40), ("报仇", T_BAOCHOU, 32.40), ("洗脑", T_XINAO, 36.25)]
-
-
 def beat_story(cv, t):
-    """26.20–39.75：原片（重排剪辑）+ 关键词 + 动机链。"""
-    if t < 26.20 or t >= 41.45:
+    """26.20–41.52：倒计时原片从头到尾 1 倍速播完（十到一一个不少）；39.3 起画面干净，只留原片。"""
+    if t < CD_IN or t >= WIPE1:
         return cv
-    src = story_src(t)
-    fr = f32(RR("cd").get(src))
-    # 39.30 起：画面收成中间的小面板、压暗；40.97 起和动机链一起挤进输入框
-    shrink = eio(prog(t, 39.30, 39.80)); sq = eio(prog(t, T_XIECHENG, T_XIECHENG + 0.42))
-    if shrink <= 0:
-        cv = fr.copy()
-    else:
-        pw = lerp(W, 1100, shrink); ph = pw * 9 / 16
-        cx, cy = 960, lerp(540, 600, shrink)
-        s = 1 - 0.8 * sq
-        cx = lerp(cx, 960, sq); cy = lerp(cy, 525, sq)
-        img = cv2.resize(fr, (max(2, int(pw * s)), max(2, int(ph * s))), interpolation=cv2.INTER_AREA)
-        draw_panel(cv, img * (1 - 0.45 * shrink), cx - img.shape[1] / 2, cy - img.shape[0] / 2, r=int(22 * shrink),
-                   border=0.2 * shrink, shadow=0.5 * shrink, op=1 - sq)
-    # 顶部压暗（给动机链）
-    if T_CHADIAN - 0.1 <= t < 39.80:
-        place(cv, full_grad("T", 0.55 * (1 - shrink) * eo(prog(t, T_CHADIAN - 0.1, T_CHADIAN + 0.2))), 0, 0)
-    # 右侧大字
+    cv = f32(RR("cd").get(min(cd_src(t), CD_LEN - 0.02)))
+    clean = 1 - eio(prog(t, 39.30, 39.60))
+    if T_CHADIAN - 0.1 <= t < 39.60:
+        place(cv, full_grad("T", 0.55 * clean * eo(prog(t, T_CHADIAN - 0.1, T_CHADIAN + 0.2))), 0, 0)
     words = []
     for s, t0, t1 in BIGWORDS:
         if t0 - 0.05 <= t < t1:
@@ -545,136 +442,187 @@ def beat_story(cv, t):
         else:
             put_text(cv, s, 1600, 470, 150, tuple(AMBER), SERIF, anchor="mm", op=o, s_=k, glow=0.3)
     ring_timer(cv, t)
-    draw_chain(cv, t, mode=eio(prog(t, 39.35, 39.85)), squash=sq)
+    draw_chain(cv, t, op=clean)
     return cv
 
 
-def prompt_box(cv, t):
-    """40.97–47.6：一句话提示词输入框（逐字打出）→ 回车 → 缩到顶部当标题。"""
-    if t < T_XIECHENG or t >= 47.62:
+# ------------------------------------------------------------------ AI 复刻片（全屏 1 倍速）+ 扫描线衔接
+QM_FULL = (640.0, 360.0, 1.5)          # 全屏取景：源中心、缩放
+
+
+def qm_full_src(t):
+    return clamp(t - QM_IN, 0.0, QM_LEN)
+
+
+def qm_full_img(t):
+    img = view(RR("qm").get(qm_full_src(t)), W, H, *QM_FULL)
+    d = 0.55 * eio(prog(t, T_JIANGYING, T_JIANGYING + 0.7))          # “僵硬”之后定格慢慢褪色
+    if d > 0:
+        img = img * (1 - d) + img.mean(2, keepdims=True) * d
+    return img
+
+
+def wipe_y(t):
+    return lerp(-30, H + 30, eio(prog(t, WIPE0, WIPE1)))
+
+
+def beat_qm(cv, t):
+    """41.02–47.34：琥珀扫描线从上往下扫过，原片 → AI 复刻（构图一致，像同一镜头被“重写”）。"""
+    if t < WIPE0 or t >= T_FANGUAN:
+        return cv
+    img = qm_full_img(t)
+    if t < WIPE1:
+        ly = wipe_y(t)
+        yy = np.arange(H, dtype=np.float32)
+        m = np.clip((ly - yy) / 26 + 0.5, 0, 1)[:, None, None]
+        cv = cv * (1 - m) + img * m
+        draw_line(cv, [(-10, ly), (W + 10, ly)], 3, AMBER, 0.9, glow=0.8)
+    else:
+        cv = img
+    # 刻板 / 僵硬（灰色竖排，放在脸右侧）
+    o1, k1 = stamp(t, T_KEBAN, 0.24, 0.25); o2, k2 = stamp(t, T_JIANGYING, 0.24, 0.25)
+    if max(o1, o2) > 0:
+        place(cv, full_grad("R", 0.6 * max(o1, o2)), 0, 0)
+        put_text(cv, "刻板", 1500, 200, 150, tuple(GREY_L), SERIF, vertical=True, op=o1, s_=k1)
+        put_text(cv, "僵硬", 1690, 380, 150, tuple(GREY_L), SERIF, vertical=True, op=o2, s_=k2)
+    return cv
+
+
+def corner_tag(cv, t):
+    """右上角小标签：原片 →（扫描线经过时）AI 复刻；47.34 起飞到对比面板左上角。"""
+    if t < CD_IN or t >= T_FANGUAN + 0.46:
         return
-    g = eio(prog(t, T_XIECHENG + 0.05, T_XIECHENG + 0.45))
-    up = eio(prog(t, 44.55, 45.00))
-    fade = 1 - eio(prog(t, T_FANGUAN, T_FANGUAN + 0.28))
-    bw0, bh = 1620, 170
-    bw = max(40, bw0 * g)
-    s = 1 - 0.38 * up
-    cx = 960; cy = lerp(525, 40 + bh * s / 2, up)
-    lay = box_layer(int(round(bw)), lit=t >= T_AIZHI and t < T_AIZHI + 0.25)
-    place(cv, lay, cx - lay.w * s / 2, cy - lay.h * s / 2, s, g * fade)
-    put_text(cv, "提示词", cx - bw0 * s / 2 + 10, cy - bh * s / 2 - 100 * s, 64, tuple(GREY), SANSB, op=g * (1 - up) * fade)
-    if g >= 0.98:
-        typed = "".join(ch for tc, ch in TYPE1 if t >= tc)
-        if typed:
-            x0 = cx - bw0 * s / 2 + 60 * s
-            sz = int(round(64 * s)); f = fnt(SANS, sz); ty = cy - 64 * s * 0.62
-            put_text(cv, typed, x0, ty, sz, (0.94, 0.92, 0.87), SANS, op=fade, shadow=0)   # 整串画，标点位置才对
-            for i, ch in enumerate(typed):
-                if ch in "轻蔑戏谑":
-                    put_text(cv, ch, x0 + f.getlength(typed[:i]), ty, sz, tuple(AMBER), SANS, op=fade, shadow=0)
-            x = x0 + f.getlength(typed)
-            if up < 0.5:
-                place(cv, L(np.ones((int(70 * s), 4, 3), np.float32) * 0.94, np.ones((int(70 * s), 4), np.float32)),
-                      x + 6, cy - 35 * s, op=fade * (1 - up * 2))
+    ai = t >= WIPE0 and wipe_y(t) > 84
+    lay = tag("AI 复刻" if ai else "原片", not ai)
+    x, y = W - 60 - lay.w, 44
+    op = eo(prog(t, CD_IN + 0.05, CD_IN + 0.4))
+    if ai and t >= T_FANGUAN:
+        q = eio(prog(t, T_FANGUAN, T_FANGUAN + 0.46))
+        x, y = lerp(x, RIGHT[0] + 26, q), lerp(y, RIGHT[1] + 26, q)
+    place(cv, lay, x, y, op=op)
 
 
-@functools.lru_cache(maxsize=256)
-def box_layer(w, lit):
-    h = 170; S = 1
-    im = Image.new("RGBA", (w, h), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
-    d.rounded_rectangle((0, 0, w - 1, h - 1), min(30, w // 2), fill=(36, 34, 32, 250),
-                        outline=(255, 205, 130, 255) if lit else (240, 168, 72, 220), width=4 if lit else 3)
-    return rgba(im)
+# ------------------------------------------------------------------ 原片 vs AI 复刻：聚焦表情，跟脸的小标记
+LEFT = (60, 100, 880, 780); RIGHT = (980, 100, 880, 780)          # 底边 880，避开字幕带
+CMP = [("胜券在握", 48.82, 0.10, "mouth"), ("狡黠", 50.00, 5.40, "eyes"),
+       ("愤怒", 50.95, 12.14, "brows"), ("漫不经心", 51.59, 9.00, "mouth")]
+PRE_SRC, FREEZE_SRC = 2.00, 10.40
+QM_RESTART = 47.72
+S_CD, S_QM = 0.81, 1.46               # 两边脸差不多大
+PARTS = {"mouth": [F.LIPS], "eyes": [F.EYE_L, F.EYE_R], "brows": [F.BROW_L, F.BROW_R]}
 
 
-QM_RECT = (120, 160, 1240, 698)
-LEFT = (80, 150, 860, 700); RIGHT = (980, 150, 860, 700)
+def cmp_left(t):
+    k, s0, t0 = None, PRE_SRC, T_FANGUAN
+    for i, (_, tk, sk, _) in enumerate(CMP):
+        if t >= tk:
+            k, s0, t0 = i, sk, tk
+    src = s0 + (t - t0)
+    if k == 3:
+        src = min(src, FREEZE_SRC)
+    return k, src, s0
+
+
+def cmp_qm_src(t):
+    return QM_LEN if t < QM_RESTART else min((t - QM_RESTART) * 0.95, QM_LEN)
+
+
+def marker(cv, P, part, t0, t, lit, label, rect, op=1.0):
+    """P：当前帧关键点（已换算到屏幕坐标）。框 + 轮廓描线 + 小标签。"""
+    if op <= 0:
+        return
+    polys = [P[idx] for idx in PARTS[part]]
+    allp = np.concatenate(polys)
+    pad = 30 if part != "brows" else 34
+    x0, y0 = allp.min(0) - pad; x1, y1 = allp.max(0) + pad
+    p = prog(t, t0 + 0.03, t0 + 0.30)
+    col = AMBER if lit else GREY_L
+    k = 1 + 0.22 * (1 - eo(p)); cx, cy = (x0 + x1) / 2, (y0 + y1) / 2
+    box = (cx - (cx - x0) * k, cy - (cy - y0) * k, cx + (x1 - cx) * k, cy + (y1 - cy) * k)
+    brk(cv, box, p, col, 30, 4, op * eo(p) * 0.95, glow=0.3 if lit else 0.0)
+    q = eio(prog(t, t0 + 0.10, t0 + 0.50))
+    if q > 0:
+        for poly in polys:
+            draw_line(cv, partial(poly, q), 3, col, op * 0.85, glow=0.25 if lit else 0.0)
+    lay = tag(label, lit, 52)
+    if part == "mouth":
+        ty = y1 + 18
+    else:
+        ty = y0 - lay.h - 18
+    tx = clamp((x0 + x1) / 2 - lay.w / 2, rect[0] + 16, rect[0] + rect[2] - 16 - lay.w)
+    ty = clamp(ty, rect[1] + 16, rect[1] + rect[3] - 16 - lay.h)
+    o, sc = stamp(t, t0 + 0.08, 0.22, 0.15)
+    place(cv, lay, tx + lay.w * (1 - sc) / 2, ty + lay.h * (1 - sc) / 2, sc, o * op)
+
+
+def beat_compare(cv, t):
+    """47.34–53.40：左原片右 AI，脸放大；每个词切到对应表情，标记跟着五官走；52.81 原片放大成全屏定格。"""
+    if t < T_FANGUAN or t >= 53.40:
+        return cv
+    k, src, s0 = cmp_left(t)
+    full = eio(prog(t, T_YINWEI, T_YINWEI + 0.50))
+    if full >= 1:
+        return f32(RR("cd").get(src))
+    mk_op = 1 - eio(prog(t, T_YINWEI, T_YINWEI + 0.22))
+    # ---- 右：AI 复刻（从全屏收进面板，脸几乎不动，四周往里收）
+    mv = eio(prog(t, T_FANGUAN, T_FANGUAN + 0.46))
+    out = eio(prog(t, T_YINWEI, T_YINWEI + 0.45))
+    qcx, qcy = face_center("qm", 0.0, QM_LEN)
+    qcx, qcy = clamp_center(qcx, qcy, S_QM, RIGHT[2], RIGHT[3], 1280, 720)
+    rx, ry, rw, rh = rect_lerp((0, 0, W, H), RIGHT, mv)
+    rx += 1000 * out
+    vcx, vcy, vs = lerp(QM_FULL[0], qcx, mv), lerp(QM_FULL[1], qcy, mv), lerp(QM_FULL[2], S_QM, mv)
+    qs = cmp_qm_src(t)
+    rimg = view(RR("qm").get(qs), rw, rh, vcx, vcy, vs)
+    if QM_RESTART <= t < QM_RESTART + 0.14:                     # 定格 → 重新播放，短交叉淡化
+        a = prog(t, QM_RESTART, QM_RESTART + 0.14)
+        rimg = view(RR("qm").get(QM_LEN), rw, rh, vcx, vcy, vs) * (1 - a) + rimg * a
+    d = 0.55 * (1 - eio(prog(t, T_FANGUAN, T_FANGUAN + 0.5)))   # 褪色恢复
+    if d > 0:
+        rimg = rimg * (1 - d) + rimg.mean(2, keepdims=True) * d
+    draw_panel(cv, rimg, rx, ry, r=int(22 * mv), border=0.25 * mv, shadow=0.5 * mv, op=1.0)
+    # ---- 左：原片
+    sl = eo(prog(t, T_FANGUAN + 0.06, T_FANGUAN + 0.50))
+    lcx, lcy = face_center("cd", s0, s0 + 1.2)
+    lcx, lcy = clamp_center(lcx, lcy - 20, S_CD, LEFT[2], LEFT[3], W, H)
+    x, y, w, h = rect_lerp(LEFT, (0, 0, W, H), full)
+    x += -1000 * (1 - sl)
+    push = 1 + 0.035 * prog(t, CMP[k][1] if k is not None else T_FANGUAN, (CMP[k][1] if k is not None else T_FANGUAN) + 1.4)
+    vcx2, vcy2, vs2 = lerp(lcx, 960, full), lerp(lcy, 540, full), lerp(S_CD * push, 1.0, full)
+    vcx2, vcy2 = clamp_center(vcx2, vcy2, vs2, w, h, W, H)
+    fr8 = RR("cd").get(src)
+    limg = view(fr8, w, h, vcx2, vcy2, vs2)
+    draw_panel(cv, limg, x, y, r=int(22 * (1 - full)), amber=0.9 * (1 - full) * sl, border=0, op=1.0,
+               shadow=0.55 * (1 - full))
+    # ---- 面板左上角标签
+    if sl > 0:
+        place(cv, tag("原片", True), x + 26, y + 26, op=sl * mk_op)
+    if mv >= 1:
+        place(cv, tag("AI 复刻", False), rx + 26, ry + 26, op=1 - out)
+    # ---- 表情标记
+    if k is not None and mk_op > 0:
+        word, t0, _, part = CMP[k]
+        lp = F.at("cd", src)
+        if lp is not None:
+            P = (lp - [vcx2, vcy2]) * vs2 + [x + w / 2, y + h / 2]
+            marker(cv, P, part, t0, t, True, word, (x, y, w, h), mk_op * sl)
+        qp = F.at("qm", qs)
+        if qp is not None:
+            P = (qp - [vcx, vcy]) * vs + [rx + rw / 2, ry + rh / 2]
+            marker(cv, P, part, t0, t, False, "只有轻蔑", (rx, ry, rw, rh), mk_op * (1 - out))
+    return cv
 
 
 def rect_lerp(a, b, q):
     return tuple(lerp(x, y, q) for x, y in zip(a, b))
 
 
-def beat_remake(cv, t):
-    """44.45–52.81：AI 复刻片；47.34 起左右对比。"""
-    if t < 44.55 or t >= 53.40:
-        return
-    rise = eo(prog(t, 44.62, 45.05))
-    mv = eio(prog(t, T_FANGUAN, T_FANGUAN + 0.46))
-    out = eio(prog(t, T_YINWEI, T_YINWEI + 0.45))
-    # 右（AI 复刻）
-    if t < T_FANGUAN:
-        src = (t - 44.62)
-    else:
-        src = (t - T_FANGUAN) * 0.92
-    fr = RR("qm").get(max(0.0, src))
-    x, y, w, h = rect_lerp(QM_RECT, RIGHT, mv)
-    x += 300 * out
-    img = cover(fr, w, h, 0.5, lerp(0.5, 0.3, mv), lerp(1.0, 1.15, mv))
-    draw_panel(cv, img, x, y + 70 * (1 - rise), r=22, border=0.25, op=rise * (1 - out), dim=lerp(1.0, 0.92, mv))
-    lab_o = rise * (1 - mv)
-    put_text(cv, "AI 复刻", x + 30, y + 22, 56, tuple(CREAM), SANSB, op=lab_o, shadow=0.8)
-    for s, t0, xx, yy in [("刻板", T_KEBAN, 1460, 160), ("僵硬", T_JIANGYING, 1640, 340)]:
-        o, k = stamp(t, t0, 0.24, 0.25)
-        o *= 1 - eio(prog(t, T_FANGUAN, T_FANGUAN + 0.25))
-        if o > 0:
-            put_text(cv, s, xx, yy, 150, tuple(GREY), SERIF, vertical=True, op=o, s_=k)
-    if mv <= 0:
-        return
-    lo = eo(prog(t, T_FANGUAN + 0.15, T_FANGUAN + 0.45)) * (1 - eio(prog(t, T_YINWEI, T_YINWEI + 0.3)))
-    put_text(cv, "AI 只写了“轻蔑”", RIGHT[0] + 20 + 300 * out, 52, 64, tuple(GREY), SANSB, op=lo)
-    if t >= T_FANGUAN + 0.4:
-        put_text(cv, "轻蔑", RIGHT[0] + 30 + 300 * out, RIGHT[1] + RIGHT[3] - 160, 110, tuple(GREY), SERIF,
-                 op=eo(prog(t, T_FANGUAN + 0.4, T_FANGUAN + 0.7)) * (1 - out), shadow=0.9)
-
-
-def left_src(t):
-    cur = (None, 2.00 + (t - T_FANGUAN))          # 开头：B 段“十”
-    for i, (s, t0, s0) in enumerate(KW):
-        if t >= t0:
-            cur = (i, s0 + (t - t0))
-    if cur[0] == 3:
-        return cur[0], min(cur[1], 10.40)
-    return cur
-
-
-def beat_compare(cv, t):
-    """47.34–53.40：左原片（每个词切到对应表情），52.81 起放大成全屏，53.37 定格。"""
-    if t < T_FANGUAN or t >= 53.40:
-        return cv
-    k, src = left_src(t)
-    fr8 = RR("cd").get(src)
-    full = eio(prog(t, T_YINWEI, T_YINWEI + 0.50))
-    if full >= 1:
-        return f32(fr8)
-    sl = eo(prog(t, T_FANGUAN, T_FANGUAN + 0.46))
-    x, y, w, h = rect_lerp(LEFT, (0, 0, W, H), full)
-    x += -980 * (1 - sl)
-    img = cover(fr8, w, h, 0.5, lerp(0.35, 0.5, full), lerp(1.15, 1.0, full))
-    # 左下压暗（给关键词）
-    if full < 1:
-        yy = np.linspace(0, 1, img.shape[0], dtype=np.float32)[:, None, None]
-        img = img * (1 - 0.6 * np.clip((yy - 0.45) / 0.55, 0, 1) * (1 - full))
-    draw_panel(cv, img, x, y, r=int(22 * (1 - full)), amber=1.0 - full, border=0, op=sl, shadow=0.55 * (1 - full))
-    lo = eo(prog(t, T_FANGUAN + 0.15, T_FANGUAN + 0.45)) * (1 - eio(prog(t, T_YINWEI, T_YINWEI + 0.3)))
-    put_text(cv, "原片", LEFT[0] + 20, 52, 64, tuple(AMBER), SANSB, op=lo)
-    # 关键词
-    kf = 1 - eio(prog(t, T_YINWEI, T_YINWEI + 0.3))
-    if k is not None and kf > 0:
-        s, t0, _ = KW[k]
-        o, sc = stamp(t, t0, 0.2, 0.22)
-        put_text(cv, s, x + 30, y + h - 175, 130, tuple(AMBER), SERIF, op=o * kf, s_=sc, glow=0.3, shadow=0.9)
-        if k > 0:
-            prev = " · ".join(KW[j][0] for j in range(k))
-            put_text(cv, prev, x + 36, y + h - 245, 56, tuple(CREAM), SANSB, op=kf * 0.95, shadow=0.9)
-    return cv
-
-
+# ------------------------------------------------------------------ 审判（PV 插画）
 def beat_judge(cv, t):
-    """53.37–57.10：原片定格 → 墨从眼睛长出变成插画 → 人物左移，身后画出天平。"""
+    """53.40–57.30：原片定格 → 墨从眼睛长出变成插画 → 人物左移，身后画出天平 → 拉远成一张纸。"""
     if t < 53.40 or t >= 57.30:
         return cv
-    SRC_F = 10.40
+    SRC_F = FREEZE_SRC
     real = f32(cd_still(SRC_F))
     dx = -380 * eio(prog(t, 54.30, 54.80))
     sp = prog(t, 53.45, 54.30)
@@ -683,8 +631,7 @@ def beat_judge(cv, t):
         po = eo(prog(t, 54.45, 54.95))
         if po > 0:
             til = eback(prog(t, T_ZHENGYI, T_ZHENGYI + 0.55), 1.4) if t >= T_ZHENGYI else 0.0
-            sc = scale_layer(til)
-            place_c(c, sc, 1240, 430 - 24 * (1 - po), op=po)
+            place_c(c, scale_layer(til), 1240, 430 - 24 * (1 - po), op=po)
 
     def after(c):
         o, k = stamp(t, T_SHENPAN, 0.24, 0.2)
@@ -700,7 +647,6 @@ def beat_judge(cv, t):
         rim = m * (1 - m) * 3.2
         art = real * (1 - m) + art * m
         art = art * (1 - rim * 0.55)
-    # 56.45 起：拉远，变成一张纸
     z = eio(prog(t, T_ZHEJIU, 57.10))
     if z <= 0:
         return art
@@ -722,172 +668,582 @@ def beat_judge(cv, t):
     return cv
 
 
-def beat_page(cv, t):
-    """57.30–64.15：剧本页（翻过来），批注逐条写出，刻度尺；63.76 滑出。"""
-    if t < 57.30 or t >= 64.20:
-        return
-    flip = eio(prog(t, 57.30, 57.50))
-    outp = eio(prog(t, T_DAN, T_DAN + 0.32))
-    x, y = PG[0] - 420 * outp, PG[1]
-    op = 1 - outp
-    lab = eo(prog(t, T_KAIPAI, T_KAIPAI + 0.3))
-    if flip < 1:
-        page_at(cv, x, y, op, label=False, sx=flip)
-        return
-    if outp > 0:
-        page_at(cv, x, y, op, label=True, gauge=True)
-    else:
-        page_at(cv, x, y, 1.0, label=False)
-        if lab > 0:
-            place(cv, page_label(), x + 60 - 4, y + 356 - 4, op=lab)
-        for i, q in enumerate(QS):
-            fr = prog(t, T_Q[i], T_Q[i] + 0.42)
-            text_wipe(cv, q, x + 60, y + Q_Y[i], 72, INKC, eio(fr), SERIF, shadow=0)
-        g = eo(prog(t, T_JIFEN, T_JIFEN + 0.25))
-        if g > 0:
-            draw_gauge(cv, x, y, 6.0 * eio(prog(t, T_JIFEN + 0.05, T_JIFEN + 0.50)), g)
-    # 左侧“情绪动机”
-    o, k = stamp(t, T_DONGJI, 0.24, 0.2)
-    o *= 1 - outp
-    if o > 0:
-        put_text(cv, "情绪动机", 110, 120, 110, tuple(AMBER), SERIF, vertical=True, op=o, s_=k, glow=0.2)
+# ------------------------------------------------------------------ 剧本纸（放大：1560×840，底边 880）
+PG = (180, 40, 1560, 840)
+QS = ["① 什么反应？", "② 为什么？", "③ 演到几分？"]
+Q_Y = [478, 598, 718]; QF = 86
+GX, GY, GW = 820, 800, 620          # 刻度尺（页面坐标）
+LINE1 = ("陈桂林：", "时间差不多咯", "。")
+STAMP_C = (1250, 215)
+
+
+@functools.lru_cache(maxsize=2)
+def page_base(label):
+    w, h = PG[2], PG[3]; S = 2
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 16 * S, fill=(246, 239, 224, 255))
+    d.text((80 * S, 50 * S), "剧本｜倒计时那场戏", font=fnt(SANS, 54 * S), fill=(150, 130, 105, 255))
+    d.text((80 * S, 150 * S), "".join(LINE1), font=fnt(SANS, 66 * S), fill=(60, 52, 44, 255))
+    d.text((80 * S, 245 * S), "（开始倒数）十——九——八——", font=fnt(SANS, 66 * S), fill=(60, 52, 44, 255))
+    d.line((80 * S, 352 * S, (w - 80) * S, 352 * S), fill=(214, 196, 168, 255), width=2 * S)
+    if label:
+        d.text((80 * S, 382 * S), "开拍前想清楚：", font=fnt(SANSB, 58 * S), fill=(160, 100, 30, 255))
+    return rgba(im.resize((w, h), Image.LANCZOS))
 
 
 @functools.lru_cache(maxsize=1)
 def page_label():
-    S = 2; f = fnt(SANSB, 52 * S); w = int(f.getlength("开拍前想清楚：") / S) + 10
-    im = Image.new("RGBA", (w * S, 80 * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    S = 2; f = fnt(SANSB, 58 * S); w = int(f.getlength("开拍前想清楚：") / S) + 10
+    im = Image.new("RGBA", (w * S, 90 * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
     d.text((4 * S, 4 * S), "开拍前想清楚：", font=f, fill=(160, 100, 30, 255))
-    return rgba(im.resize((w, 80), Image.LANCZOS))
+    return rgba(im.resize((w, 90), Image.LANCZOS))
+
+
+@functools.lru_cache(maxsize=1)
+def stamp_layer():
+    """“情绪动机”印章（红褐色方框，盖在剧本上）。"""
+    S = 2; f = fnt(SERIF, 92 * S); tw = f.getlength("情绪动机") / S
+    w, h = int(tw + 80), 150
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    col = (196, 72, 44, 235)
+    d.rounded_rectangle((6 * S, 6 * S, (w - 6) * S, (h - 6) * S), 14 * S, outline=col, width=7 * S)
+    d.text((w * S / 2, h * S / 2), "情绪动机", font=f, fill=col, anchor="mm")
+    a = np.asarray(im.resize((w, h), Image.LANCZOS), np.float32) / 255
+    n = np.random.default_rng(7).random((h, w)).astype(np.float32)         # 印泥不均匀
+    a[..., 3] *= np.clip(0.78 + 0.35 * cv2.GaussianBlur(n, (0, 0), 1.2), 0, 1)
+    return L(a[..., :3] * a[..., 3:4], a[..., 3].copy())
+
+
+@functools.lru_cache(maxsize=1)
+def pen_layer():
+    """小钢笔（笔尖在左下角）。"""
+    S = 2; w, h = 120, 120
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    a = math.radians(-45)
+    def R(x, y):
+        return (8 * S + (x * math.cos(a) - y * math.sin(a)) * S, (h - 8) * S + (x * math.sin(a) + y * math.cos(a)) * S)
+    d.polygon([R(0, 0), R(22, -9), R(22, 9)], fill=(60, 50, 40, 255))
+    d.polygon([R(22, -11), R(140, -11), R(140, 11), R(22, 11)], fill=(52, 46, 42, 255))
+    d.polygon([R(30, -11), R(46, -11), R(46, 11), R(30, 11)], fill=(240, 168, 72, 255))
+    return rgba(im.resize((w, h), Image.LANCZOS))
+
+
+def draw_gauge(cv, ox, oy, val, op):
+    col = np.array([120, 100, 80], np.float32) / 255
+    x0, y0 = ox + GX, oy + GY
+    draw_line(cv, [(x0, y0), (x0 + GW, y0)], 5, col, op)
+    for k in range(11):
+        x = x0 + GW * k / 10
+        hh = 18 if k in (0, 5, 10) else 11
+        draw_line(cv, [(x, y0 - hh), (x, y0 + hh)], 3, col, op)
+    x = x0 + GW * clamp(val, 0, 10) / 10
+    pts = np.array([[x, y0 - 20], [x - 24, y0 - 60], [x + 24, y0 - 60]], np.float32)
+    tri = np.zeros((80, 70), np.float32)
+    cv2.fillPoly(tri, [((pts - [x - 35, y0 - 70]) * 16).astype(np.int32)], 1.0, cv2.LINE_AA, shift=4)
+    place(cv, L(tri[..., None] * AMBER, tri), x - 35, y0 - 70, op=op)
+    put_text(cv, "6 分", x, y0 - 148, 64, BRNC, SANSB, anchor="mt", op=op, shadow=0)      # 指针回弹，读数固定 6
+
+
+def page_img(t, mode):
+    """在页面自己的坐标里画出当前状态，返回 Layer。mode: 'write'（开拍前）/ 'exit' / 'blank'（答案空着）。"""
+    base = page_base(mode != "write")
+    pg = base.p.copy()
+    with canvas_size(PG[2], PG[3]):
+        f66 = fnt(SANS, 66)
+        hx0 = 80 + f66.getlength(LINE1[0]); hx1 = hx0 + f66.getlength(LINE1[1])
+        hl = 1.0 if mode != "write" else eio(prog(t, 57.62, 58.05))           # 荧光笔划过“时间差不多咯”
+        if hl > 0:
+            xe = lerp(hx0 - 6, hx1 + 6, hl)
+            bw_ = max(1, int(xe - hx0 + 6))
+            band = L(np.ones((70, bw_, 3), np.float32) * np.array([250, 196, 96], np.float32) / 255 * 0.42,
+                     np.full((70, bw_), 0.42, np.float32))
+            place(pg, band, hx0 - 6, 160)
+        if mode == "write":
+            lab = eo(prog(t, T_KAIPAI, T_KAIPAI + 0.3))
+            if lab > 0:
+                text_wipe(pg, "开拍前想清楚：", 80, 382, 58, (160 / 255, 100 / 255, 30 / 255), eio(lab), SANSB, shadow=0)
+            for i, q in enumerate(QS):
+                fr = eio(prog(t, T_Q[i], T_Q[i] + 0.42))
+                text_wipe(pg, q, 80, Q_Y[i], QF, INKC, fr, SERIF, shadow=0)
+                if 0 < fr < 1 or (fr >= 1 and t < T_Q[i] + 0.55):          # 笔尖跟着写
+                    ex = 80 + fnt(SERIF, QF).getlength(q) * fr
+                    po = 1 - prog(t, T_Q[i] + 0.42, T_Q[i] + 0.55)
+                    pl = pen_layer()
+                    place(pg, pl, ex - 8, Q_Y[i] + QF * 1.05 - pl.h + 8, op=po)
+            g = eo(prog(t, T_JIFEN, T_JIFEN + 0.25))
+            if g > 0:
+                draw_gauge(pg, 0, 0, 6.0 * eback(prog(t, T_JIFEN + 0.05, T_JIFEN + 0.62), 2.4), g)
+        else:
+            for i, q in enumerate(QS):
+                put_text(pg, q, 80, Q_Y[i], QF, INKC, SERIF, shadow=0)
+            if mode == "exit":
+                draw_gauge(pg, 0, 0, 6.0, 1.0)
+            else:
+                f = fnt(SERIF, QF)
+                for i, q in enumerate(QS):
+                    bx = 80 + f.getlength(q) + 40
+                    draw_line(pg, [(bx, Q_Y[i] + QF + 8), (bx + 300, Q_Y[i] + QF + 8)], 4, I.BRN.astype(np.float32) / 255)
+                    p = prog(t, T_QBLANK[i], T_QBLANK[i] + 0.30)
+                    if p > 0:
+                        bob = 4 * math.sin((t - T_QBLANK[i]) * 3.0 + i)
+                        put_text(pg, "？", bx + 150, Q_Y[i] + QF / 2 - 4 + bob, 100, tuple(AMBER * 0.85), SERIF,
+                                 anchor="mm", op=eo(p), s_=lerp(1.7, 1.0, eback(p, 1.6)), shadow=0)
+        # 印章
+        if t >= T_DONGJI:
+            p = prog(t, T_DONGJI, T_DONGJI + 0.20)
+            place_rot(pg, stamp_layer(), *STAMP_C, s=lerp(1.45, 1.0, eo(p)), ang=7, op=eo(p) if mode == "write" else 1.0)
+    return L(pg, base.a)
+
+
+def page_place(cv, lay, cx, cy, s=1.0, ang=0.0, op=1.0, shadow=0.55):
+    if op <= 0.003:
+        return
+    if shadow > 0 and abs(ang) < 0.05 and s > 0.6:
+        sa, pad = shadow_alpha(PG[2], PG[3], 16)
+        sh = L(np.zeros(sa.shape + (3,), np.float32), sa * shadow)
+        place_c(cv, sh, cx, cy + 18 * s, s, op)
+    elif shadow > 0:
+        sa, pad = shadow_alpha(PG[2], PG[3], 16)
+        place_rot(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * shadow), cx, cy + 14 * s, s, ang, op)
+    place_rot(cv, lay, cx, cy, s, ang, op)
+
+
+PCX, PCY = PG[0] + PG[2] / 2, PG[1] + PG[3] / 2
+
+
+def beat_page(cv, t):
+    """57.30–64.10：剧本页翻过来 → 荧光笔、钢笔逐条写问题、盖“情绪动机”章、刻度尺回弹到 6 分；63.76 滑出。"""
+    if t < 57.30 or t >= 64.03:
+        return
+    flip = eio(prog(t, 57.30, 57.50))
+    outp = eio(prog(t, T_DAN, T_DAN + 0.26))
+    if flip < 1:
+        lay = scaled(page_base(False), max(flip, 0.002), 1.0)
+        place(cv, lay, PCX - lay.w / 2, PG[1])
+        return
+    push = 1 + 0.025 * eio(prog(t, 57.5, T_DAN))
+    # 盖章时纸轻轻一震
+    sh = 0.0
+    if T_DONGJI + 0.16 <= t < T_DONGJI + 0.5:
+        u = t - T_DONGJI - 0.16
+        sh = 5 * math.sin(u * 40) * math.exp(-u * 12)
+    lay = page_img(t, "write" if outp <= 0 else "exit")
+    page_place(cv, lay, PCX - 520 * outp, PCY + sh, push, 0.0, 1 - outp)
+
+
+# ------------------------------------------------------------------ 对话窗口（放大：1780×850，底边 880）
+CH = (70, 30, 1780, 850)
+IN_Y, IN_H = CH[3] - 160, 120
+
+
+@functools.lru_cache(maxsize=2)
+def chat_base():
+    x0, y0, w, h = CH; S = 2
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 28 * S, fill=(30, 29, 28, 250), outline=(72, 68, 62, 255), width=2 * S)
+    d.rounded_rectangle((0, 0, w * S - 1, 92 * S), 28 * S, fill=(40, 38, 36, 255))
+    d.rectangle((2 * S, 64 * S, w * S - 3, 92 * S), fill=(40, 38, 36, 255))
+    for i, c in enumerate([(236, 106, 94), (244, 190, 80), (98, 196, 98)]):
+        d.ellipse(((32 + i * 40) * S, 32 * S, (58 + i * 40) * S, 58 * S), fill=c + (255,))
+    d.text((w * S / 2, 46 * S), "和 AI 对话", font=fnt(SANS, 44 * S), fill=(200, 194, 186, 255), anchor="mm")
+    return rgba(im.resize((w, h), Image.LANCZOS))
+
+
+@functools.lru_cache(maxsize=2)
+def input_layer(glow):
+    w, h = CH[2] - 80, IN_H; S = 2
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 24 * S, fill=(44, 42, 40, 255),
+                        outline=(240, 168, 72, 255) if glow else (84, 80, 74, 255), width=3 * S)
+    return rgba(im.resize((w, h), Image.LANCZOS))
+
+
+def chat_at(cv, X, Y, op, s=1.0, inp=1.0, glow=0.0):
+    """窗口左上角 (X,Y)，s 绕窗口中心缩放。"""
+    if op <= 0.003:
+        return
+    cx, cy = X + CH[2] / 2, Y + CH[3] / 2
+    sa, pad = shadow_alpha(CH[2], CH[3], 28)
+    place_c(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * 0.55), cx, cy + 18 * s, s, op)
+    place_c(cv, chat_base(), cx, cy, s, op)
+    if inp > 0.003:
+        il = input_layer(False)
+        ix, iy = X + 40, Y + IN_Y
+        place(cv, il, cx + (ix - cx) * s, cy + (iy - cy) * s, s, op * inp)
+        if glow > 0.003:
+            place(cv, input_layer(True), cx + (ix - cx) * s, cy + (iy - cy) * s, s, op * inp * glow)
+
+
+@functools.lru_cache(maxsize=8)
+def bubble(s):
+    S = 2; f = fnt(SANS, 72 * S); tw = f.getlength(s) / S
+    w, h = int(tw + 110), 132
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 36 * S, fill=(240, 168, 72, 255))
+    d.text((55 * S, h * S / 2), s, font=f, fill=(30, 24, 18, 255), anchor="lm")
+    return rgba(im.resize((w, h), Image.LANCZOS))
+
+
+@functools.lru_cache(maxsize=4)
+def avatar(r=46):
+    S = 2; im = Image.new("RGBA", (r * 2 * S, r * 2 * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.ellipse((0, 0, r * 2 * S - 1, r * 2 * S - 1), fill=(240, 168, 72, 255))
+    d.text((r * S, r * S), "AI", font=fnt(SANSB, int(r * 0.9) * S), fill=(30, 24, 18, 255), anchor="mm")
+    return rgba(im.resize((r * 2, r * 2), Image.LANCZOS))
+
+
+@functools.lru_cache(maxsize=4)
+def ring_layer(r, bw):
+    S = 2; im = Image.new("RGBA", (r * 2 * S + 8, r * 2 * S + 8), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.ellipse((4, 4, r * 2 * S + 3, r * 2 * S + 3), outline=(240, 168, 72, 255), width=bw * S)
+    return rgba(im.resize((r * 2 + 4, r * 2 + 4), Image.LANCZOS))
+
+
+def dots(cv, x, y, t, op, n=3, r=9, gap=34):
+    for i in range(n):
+        ph = 0.5 + 0.5 * math.sin(t * 7 - i * 0.9)
+        d = 2 * r
+        place(cv, L(np.ones((d, d, 3), np.float32) * AMBER * (0.4 + 0.6 * ph), rr_fill(d, d, r) * (0.4 + 0.6 * ph)),
+              x + i * gap, y, op=op)
 
 
 def beat_chat1(cv, t):
-    """63.90–69.80：对话界面，“哭得很大声” → AI 回一段哭到最大值的视频，表演幅度拉满。"""
+    """64.02–69.78：对话窗口，打“哭得很大声”发出去 → AI 回一段哭到最大值的视频 → 表演幅度条拉满。"""
     if t < 64.02 or t >= 69.80:
         return
-    pin = eo(prog(t, 64.02, 64.42)); pout = eio(prog(t, T_KEZAN, T_KEZAN + 0.40))   # 剧本页先走，窗口再进
-    dx, dy = 420 * pout, 60 * (1 - pin)
+    pin = eo(prog(t, 64.02, 64.42)); pout = eio(prog(t, T_KEZAN, T_KEZAN + 0.30))
+    X, Y = CH[0] + 520 * pout, CH[1] + 60 * (1 - pin)
     op = pin * (1 - pout)
-    chat_at(cv, dx, dy, op)
-    X, Y = CH[0] + dx, CH[1] + dy
-    # 输入框里打字
     sent = eio(prog(t, T_SEND, T_SEND + 0.25))
+    inp = 1 - eio(prog(t, T_SEND + 0.15, T_SEND + 0.45))          # 发出去后输入框淡出，给视频卡让位
+    chat_at(cv, X, Y, op, inp=inp)
     typed = "".join(ch for tc, ch in TYPE2 if t >= tc)
-    if t < T_SEND + 0.25:
-        tx = X + 80
-        put_text(cv, typed, tx, Y + IN_Y + 18, 56, (0.94, 0.92, 0.87), SANS, op=op * (1 - sent), shadow=0)
-        cw = fnt(SANS, 56).getlength(typed)
-        place(cv, L(np.ones((62, 4, 3), np.float32) * 0.94, np.ones((62, 4), np.float32)), tx + cw + 6, Y + IN_Y + 22,
+    if 64.40 <= t < TYPE2[0][0] and (t - 64.40) % 0.9 < 0.5:
+        place(cv, L(np.ones((70, 4, 3), np.float32) * 0.94, np.ones((70, 4), np.float32)), X + 84, Y + IN_Y + 28, op=op)
+    if t < T_SEND + 0.25 and typed:
+        tx, ty = X + 84, Y + IN_Y + 22
+        put_text(cv, typed, tx, ty, 64, (0.94, 0.92, 0.87), SANS, op=op * (1 - sent), shadow=0)
+        cw = fnt(SANS, 64).getlength(typed)
+        place(cv, L(np.ones((70, 4, 3), np.float32) * 0.94, np.ones((70, 4), np.float32)), tx + cw + 8, ty + 6,
               op=op * (1 - sent))
     if sent > 0:
         b = bubble("哭得很大声")
         s = 0.85 + 0.15 * eback(sent)
-        place(cv, b, X + CH[2] - 60 - b.w * s, Y + 116, s, op * clamp(sent * 2))
-    # AI 正在输入
+        place(cv, b, X + CH[2] - 60 - b.w * s, Y + 120 + (IN_Y - 120) * (1 - sent) * 0.35, s, op * clamp(sent * 2))
     if T_SEND + 0.25 <= t:
-        place(cv, avatar(), X + 50, Y + 262, op=op * eo(prog(t, T_SEND + 0.25, T_SEND + 0.45)))
+        place(cv, avatar(46), X + 50, Y + 290, op=op * eo(prog(t, T_SEND + 0.25, T_SEND + 0.45)))
     if T_SEND + 0.30 <= t < T_AIJIU:
-        for i in range(3):
-            ph = 0.5 + 0.5 * math.sin((t - T_SEND) * 7 - i * 0.9)
-            place(cv, L(np.ones((14, 14, 3), np.float32) * AMBER * (0.4 + 0.6 * ph), rr_fill(14, 14, 7) * (0.4 + 0.6 * ph)),
-                  X + 150 + i * 30, Y + 292, op=op)
-    # AI 回的视频
+        dots(cv, X + 170, Y + 326, t - T_SEND, op)
     cin = eo(prog(t, T_AIJIU, T_AIJIU + 0.30))
     if cin > 0:
         fr = RR("cry").get(1.85 + max(0.0, t - T_AIJIU))
-        img = cover(fr, 616, 432)
+        cw_, ch_ = 880, 495
+        img = cover(fr, cw_, ch_)
         s = 0.94 + 0.06 * cin
-        draw_panel(cv, img, X + 140 + 308 * (1 - s), Y + 244 + 216 * (1 - s), r=18, border=0.2, shadow=0.3, op=op * cin)
-    # 表演幅度条
+        draw_panel(cv, cv2.resize(img, (int(cw_ * s), int(ch_ * s))), X + 160 + cw_ * (1 - s) / 2, Y + 282 + ch_ * (1 - s) / 2,
+                   r=20, border=0.2, shadow=0.3, op=op * cin)
     mo = eo(prog(t, T_AIJIU + 0.1, T_AIJIU + 0.4))
     if mo > 0:
-        gx, gy = X + 860, Y + 244
-        put_text(cv, "演到几分", gx, gy - 8, 56, tuple(CREAM), SANSB, op=op * mo)
+        gx, gy = X + 1120, Y + 282
+        put_text(cv, "演到几分", gx, gy - 6, 64, tuple(CREAM), SANSB, op=op * mo)
         lvl = 10 * eio(prog(t, 67.95, T_MAX))
         for k in range(10):
             on = clamp(lvl - k)
             col = AMBER if k < 8 else RED
-            base = np.full((28, 300, 3), 0.22, np.float32)
-            seg = base * (1 - on) + col * on
-            place(cv, L(seg * rr_fill(300, 28, 6)[..., None], rr_fill(300, 28, 6)), gx, gy + 412 - k * 36, op=op * mo)
+            bw_, bh_ = 330, 30
+            seg = np.full((bh_, bw_, 3), 0.22, np.float32) * (1 - on) + col * on
+            m = rr_fill(bw_, bh_, 7)
+            place(cv, L(seg * m[..., None], m), gx, gy + 456 - k * 42, op=op * mo)
         o, k_ = stamp(t, T_MAX, 0.22, 0.3)
         if o > 0:
-            put_text(cv, "拉满", gx + 330, gy + 70, 80, tuple(RED), SERIF, op=op * o, s_=k_)
+            put_text(cv, "拉满", gx + 362, gy + 84, 100, tuple(RED), SERIF, op=op * o, s_=k_)
 
 
-def beat_blank(cv, t):
-    """69.45–72.55：回到剧本页，答案栏空着，浮出大问号。"""
-    if t < 69.45 or t >= 72.55:
+# ------------------------------------------------------------------ 69.38–81.82：问号 → 剧本被“丢”给 AI → 三段流水线
+CARD_C, CARD_S, CARD_A = (1300.0, 470.0), 0.36, -6.0          # 剧本缩成小卡片后浮在窗口里
+CHIP_W, CHIP_H = 300, 92
+
+
+DZ = (300, 250, 1180, 400)                 # 拖放区（窗口坐标 x, y, w, h）
+CHIP_BIG = 1.6
+
+
+def chip_xy(i):
+    """拖放区里第 i 个附件（放大 1.6 倍时）的左上角（窗口坐标）。"""
+    tot = 2 * CHIP_W * CHIP_BIG + 70
+    return DZ[0] + (DZ[2] - tot) / 2 + i * (CHIP_W * CHIP_BIG + 70), DZ[1] + DZ[3] / 2 - CHIP_H * CHIP_BIG / 2
+
+
+@functools.lru_cache(maxsize=2)
+def dropzone_layer(lit):
+    w, h = DZ[2], DZ[3]; S = 2
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 30 * S, fill=(240, 168, 72, 22 if lit else 10))
+    col = (240, 168, 72, 255) if lit else (120, 114, 106, 255)
+    per = 2 * (w + h); n = int(per / 34)
+    for k in range(n):                                            # 虚线边框
+        for (a0, a1) in [(k / n, (k + 0.55) / n)]:
+            pts = []
+            for u in np.linspace(a0, a1, 6):
+                s_ = u * per
+                if s_ < w: pts.append((s_, 0))
+                elif s_ < w + h: pts.append((w, s_ - w))
+                elif s_ < 2 * w + h: pts.append((w - (s_ - w - h), h))
+                else: pts.append((0, h - (s_ - 2 * w - h)))
+            d.line([(x * S, y * S) for x, y in pts], fill=col, width=3 * S)
+    return rgba(im.resize((w, h), Image.LANCZOS))
+
+
+@functools.lru_cache(maxsize=4)
+def chip_layer(stack):
+    S = 2; w, h = CHIP_W, CHIP_H; pad = 14 if stack else 0
+    im = Image.new("RGBA", ((w + pad) * S, (h + pad) * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    layers = [(14, 0), (7, 7), (0, 14)] if stack else [(0, 0)]
+    for k, (ox, oy) in enumerate(layers):
+        shade = 236 - 16 * (len(layers) - 1 - k)
+        d.rounded_rectangle((ox * S, oy * S, (ox + w) * S - 1, (oy + h) * S - 1), 14 * S,
+                            fill=(shade, shade - 7, shade - 22, 255), outline=(196, 180, 150, 255), width=2 * S)
+    ox, oy = layers[-1]
+    for i in range(3):                                            # 纸页小图标
+        d.line(((ox + 26) * S, (oy + 28 + i * 18) * S, (ox + 26 + (52 if i else 36)) * S, (oy + 28 + i * 18) * S),
+               fill=(160, 140, 112, 255), width=4 * S)
+    return rgba(im.resize((w + pad, h + pad), Image.LANCZOS))
+
+
+def chip_draw(cv, X, Y, i, stack, label, t_in, t_lab, t, op, send, drop=False):
+    """附件：落在拖放区（放大显示），发送时缩小飞到右上角。都按中心点算位置。"""
+    p = prog(t, t_in, t_in + (0.34 if drop else 0.22))
+    if p <= 0:
         return
-    pin = eo(prog(t, 69.45, 69.88)); pout = eio(prog(t, T_AI, T_AI + 0.40))
-    x = PG[0] - 420 * (1 - pin) - 420 * pout
-    op = pin * (1 - pout)
-    page_at(cv, x, PG[1], op, label=True, blanks=True)
-    qo = eo(prog(t, T_NAXIANG, T_NAXIANG + 0.45))
-    qs = 1 - 0.7 * eio(prog(t, T_AI, T_AI + 0.22))
-    qo *= 1 - eio(prog(t, T_AI, T_AI + 0.22))
-    if qo > 0:
-        bob = 8 * math.sin((t - T_NAXIANG) * 2.2)
-        put_text(cv, "？", 1720, 430 + 30 * (1 - eo(prog(t, T_NAXIANG, T_NAXIANG + 0.45))) + bob, 300, tuple(AMBER), SERIF,
-                 anchor="mm", op=qo, s_=qs, glow=0.3)
+    lay = chip_layer(stack)
+    x0, y0 = chip_xy(i)
+    cx, cy = X + x0 + CHIP_W * CHIP_BIG / 2, Y + y0 + CHIP_H * CHIP_BIG / 2
+    if drop:
+        cy -= 420 * (1 - eback(p, 1.1))
+        s = CHIP_BIG
+    else:
+        s = CHIP_BIG * lerp(0.6, 1.0, eback(p, 1.8))
+    if send > 0:                                                  # 发出去：缩回原大小，飞到右上角（用户消息）
+        s1 = 0.92
+        tx = X + CH[2] - 60 - (lay.w * s1) - (1 - i) * (CHIP_W * s1 + 40)
+        tcx, tcy = tx + lay.w * s1 / 2, Y + 120 + lay.h * s1 / 2
+        cx, cy = lerp(cx, tcx, send), lerp(cy, tcy, send)
+        s = lerp(s, s1, send)
+    o = op * clamp(p * 3)
+    place_c(cv, lay, cx, cy, s, o)
+    lo = eo(prog(t, t_lab, t_lab + 0.22))
+    if lo > 0:
+        ox, oy = (0, 14) if stack else (0, 0)
+        lx = cx + (ox + 100 - lay.w / 2) * s
+        ly = cy + (oy + CHIP_H / 2 - lay.h / 2) * s
+        sz = int(round(52 * s))
+        put_text(cv, label, lx, ly - sz * 0.62, sz, (0.24, 0.2, 0.16), SANSB, op=o * lo, shadow=0, s_=lerp(1.2, 1.0, eo(lo)))
+
+
+def page_card(cv, t, X, Y, op_win):
+    """69.62–75.40：答案栏空着的剧本页 → 缩成小卡片浮在窗口里 → 沿弧线丢进输入框。"""
+    if t < 69.68 or t >= 75.42:
+        return
+    lay = page_img(t, "blank")
+    pin = eo(prog(t, 69.68, 70.08))
+    shr = eio(prog(t, T_AI, T_AI + 0.45))
+    cx = lerp(PCX - 520 * (1 - pin), CARD_C[0], shr)
+    cy = lerp(PCY, CARD_C[1], shr)
+    s = lerp(1.0, CARD_S, shr); ang = CARD_A * shr
+    op = pin
+    if shr >= 1:
+        cy += 6 * math.sin((t - T_AI) * 2.4)                         # 轻轻浮着
+        ang += 1.2 * math.sin((t - T_AI) * 1.7)
+    th = prog(t, 74.63, T_DIU)
+    if th > 0:                                                    # 抛物线丢进输入框
+        q = th ** 1.25                                            # 越飞越快
+        tx, ty = X + chip_xy(0)[0] + CHIP_W * CHIP_BIG / 2, Y + chip_xy(0)[1] + CHIP_H * CHIP_BIG / 2
+        p0, p1, p2 = np.array([cx, cy]), np.array([lerp(cx, tx, 0.55), min(cy, ty) - 260]), np.array([tx, ty])
+        pos = (1 - q) ** 2 * p0 + 2 * (1 - q) * q * p1 + q ** 2 * p2
+        cx, cy = pos
+        s = lerp(CARD_S, 0.24, q); ang = lerp(ang, -14, q)
+        op *= 1 - prog(t, T_DIU - 0.03, T_DIU + 0.08)
+    page_place(cv, lay, cx, cy, s, ang, op, shadow=0.45)
+
+
+PIPE_X, PIPE_Y, PIPE_W, PIPE_H, PIPE_G = 50, 262, 530, 520, 45
+STEP_NAMES = ["① 吃透剧情", "② 推导心理过程", "③ 设计表演"]
+PLOT_TAGS = ["报仇", "洗脑", "审判"]
+
+
+@functools.lru_cache(maxsize=8)
+def pipe_card(i, lit):
+    w, h = PIPE_W, PIPE_H; S = 2
+    im = Image.new("RGBA", (w * S, h * S), (0, 0, 0, 0)); d = ImageDraw.Draw(im)
+    d.rounded_rectangle((0, 0, w * S - 1, h * S - 1), 22 * S, fill=(42, 40, 38, 255),
+                        outline=(240, 168, 72, 255) if lit else (78, 74, 68, 255), width=(4 if lit else 2) * S)
+    d.text((30 * S, 26 * S), STEP_NAMES[i], font=fnt(SANSB, 58 * S),
+           fill=(240, 168, 72, 255) if lit else (150, 145, 140, 255))
+    if i == 0:                                                    # 迷你剧本
+        d.rounded_rectangle((30 * S, 122 * S, (w - 30) * S, 330 * S), 12 * S, fill=(236, 228, 210, 255))
+        for k, ln in enumerate([360, 300, 400, 250, 330]):
+            y = (150 + k * 36) * S
+            d.line((54 * S, y, (54 + ln) * S, y), fill=(150, 136, 116, 255), width=10 * S)
+    return rgba(im.resize((w, h), Image.LANCZOS))
+
+
+def tag_pos0(j):
+    """①卡片里剧情标签的位置（卡片坐标）。"""
+    return 30 + j * 162, 356
+
+
+CURVE = np.array([(30, 432), (100, 396), (182, 352), (265, 300), (348, 252), (430, 200), (500, 168)], np.float32)
+NODE_IDX = [1, 3, 5]
+
+
+def curve_pts():
+    xs = np.linspace(0, 1, 60)
+    return np.array([np.interp(xs * (len(CURVE) - 1), np.arange(len(CURVE)), CURVE[:, 0]),
+                     np.interp(xs * (len(CURVE) - 1), np.arange(len(CURVE)), CURVE[:, 1])], np.float32).T
+
+
+def as_layer(fn, box):
+    """fn 在黑底和白底上各画一次，反推出这一层的颜色和透明度（用于整体缩放淡出）。"""
+    x0, y0, x1, y1 = [int(round(v)) for v in box]
+    x0, y0, x1, y1 = max(0, x0), max(0, y0), min(W, x1), min(H, y1)
+    c0 = np.zeros((H, W, 3), np.float32); c1 = np.ones((H, W, 3), np.float32)
+    fn(c0); fn(c1)
+    a = np.clip(1 - (c1 - c0).mean(2), 0, 1)
+    return L(c0[y0:y1, x0:x1].copy(), a[y0:y1, x0:x1].copy()), (x0 + x1) / 2, (y0 + y1) / 2
 
 
 def beat_chat2(cv, t):
-    """72.25–82.30：对话窗口回来 → 丢剧本 → AI 先吃透剧情、推导心理、再设计表演 → 变成 SKILL.md。"""
-    if t < 72.25 or t >= 82.32:
+    """72.12–82.12：窗口从右滑进；无所不知的 AI；剧本丢进输入框、一整集砸进来；发出 → 三段流水线逐段点亮。"""
+    if t < T_AI or t >= 82.14:
         return
-    pin = eo(prog(t, 72.25, 72.68))
-    mo = eio(prog(t, T_ZHEYE, T_ZHEYE + 0.30))     # 窗口先退，文档后进，不叠在一起
-    dx = 420 * (1 - pin)
-    s = 1 - 0.17 * mo
-    op = pin * (1 - mo)
-    glow = eo(prog(t, T_DIU, T_DIU + 0.3)) * (1 - eio(prog(t, T_RANG, T_RANG + 0.3)))
-    chat_at(cv, dx, 0, op, glow, s)
-    X0, Y0 = CH[0] + dx + CH[2] * (1 - s) / 2, CH[1] + CH[3] * (1 - s) / 2
-
-    def P(x, y):
-        return X0 + x * s, Y0 + y * s
-
-    # 头像 + 无所不知的 AI
-    ax, ay = P(50, 120)
-    place(cv, avatar(), ax, ay, s, op)
-    pulse = prog(t, T_WUSUO, T_WUSUO + 0.6)
-    if 0 < pulse < 1:
-        rl = ring_layer(36, 3)
-        place_c(cv, rl, ax + 36 * s, ay + 36 * s, s * (1 + 0.9 * eo(pulse)), op * (1 - pulse))
-    bounce = 1 + 0.08 * math.sin(math.pi * prog(t, T_AIYA, T_AIYA + 0.25))
-    nx, ny = P(130, 122)
-    text_wipe(cv, "无所不知的 AI", nx, ny, int(round(60 * s * bounce)), CREAM, eio(prog(t, T_WUSUO, T_WUSUO + 0.45)), SANSB, op=op)
-    # 剧本附件落进输入框
+    pin = eo(prog(t, T_AI, T_AI + 0.45))
+    mo = eio(prog(t, T_ZHEYE, T_ZHEYE + 0.30))
+    X = CH[0] + 1300 * (1 - pin); Y = CH[1]
+    if T_ZHENGJI + 0.30 <= t < T_ZHENGJI + 0.75:                   # 一整集砸进来，窗口一震
+        u = t - T_ZHENGJI - 0.30
+        Y += 7 * math.sin(u * 38) * math.exp(-u * 10)
+    op = clamp(pin * 1.6)
     send = eio(prog(t, T_RANG, T_RANG + 0.40))
-    for i, (lab, stack, t0) in enumerate([("片段", False, T_PIANDUAN), ("一整集", True, T_ZHENGJI)]):
-        p = prog(t, t0, t0 + 0.38)
+    glow = 0.0
+
+    def draw(c, o):
+        chat_at(c, X, Y, o, inp=1 - send, glow=glow)
+        _chat2_content(c, t, X, Y, o, send)
+    if mo <= 0:
+        draw(cv, op); return
+    lay, cx, cy = as_layer(lambda c: draw(c, 1.0), (X - 70, Y - 50, X + CH[2] + 70, Y + CH[3] + 90))
+    place_c(cv, lay, cx, cy, 1 - 0.12 * mo, 1 - mo)
+
+
+def _chat2_content(cv, t, X, Y, op, send):
+    # 头像 + 无所不知的 AI
+    ap = prog(t, T_WUSUO, T_WUSUO + 0.30)
+    if ap > 0:
+        av = avatar(52)
+        sc = lerp(0.4, 1.0, eback(ap, 1.8))
+        place_c(cv, av, X + 50 + 52, Y + 120 + 52, sc, op * clamp(ap * 3))
+        pulse = prog(t, T_WUSUO + 0.1, T_WUSUO + 0.8)
+        if 0 < pulse < 1:
+            place_c(cv, ring_layer(52, 3), X + 102, Y + 172, 1 + 0.9 * eo(pulse), op * (1 - pulse))
+        bounce = 1 + 0.08 * math.sin(math.pi * prog(t, T_AIYA, T_AIYA + 0.25))
+        text_wipe(cv, "无所不知的 AI", X + 180, Y + 128, int(round(72 * bounce)), CREAM,
+                  eio(prog(t, T_WUSUO + 0.05, T_WUSUO + 0.5)), SANSB, op=op)
+    # 拖放区（剧本飞过来时出现，落下时亮一下）
+    zo = eo(prog(t, 74.50, 74.80)) * (1 - eio(prog(t, T_RANG, T_RANG + 0.30)))
+    if zo > 0:
+        place(cv, dropzone_layer(False), X + DZ[0], Y + DZ[1], op=op * zo)
+        lit = eo(prog(t, T_DIU - 0.05, T_DIU + 0.15)) * (1 - eio(prog(t, T_DIU + 0.25, T_DIU + 0.9)))
+        lit = max(lit, eo(prog(t, T_ZHENGJI + 0.2, T_ZHENGJI + 0.35)) * (1 - eio(prog(t, T_ZHENGJI + 0.45, T_ZHENGJI + 1.0))))
+        if lit > 0:
+            place(cv, dropzone_layer(True), X + DZ[0], Y + DZ[1], op=op * zo * lit)
+    # 附件
+    chip_draw(cv, X, Y, 0, False, "片段", T_DIU, T_PIANDUAN, t, op, send)
+    chip_draw(cv, X, Y, 1, True, "一整集", T_ZHENGJI - 0.04, T_ZHENGJI + 0.1, t, op, send, drop=True)
+    # 剧本小卡片（在窗口之上）
+    page_card(cv, t, X, Y, op)
+    # 三段流水线
+    if t >= T_RANG + 0.28:
+        _pipeline(cv, t, X, Y, op)
+
+
+def _pipeline(cv, t, X, Y, op):
+    for i in range(3):
+        x = X + PIPE_X + i * (PIPE_W + PIPE_G); y = Y + PIPE_Y
+        p = prog(t, T_RANG + 0.28 + i * 0.09, T_RANG + 0.62 + i * 0.09)
         if p <= 0:
             continue
-        c = attach_card(lab, stack)
-        x, y = P(80 + i * 340, IN_Y - 190)
-        y -= 260 * (1 - eback(p, 1.2)) * s
-        # 发送后移到右上（用户消息）
-        tx, ty = P(CH[2] - 60 - 2 * 340 + i * 340 + 16, 112)
-        x = lerp(x, tx, send); y = lerp(y, ty, send)
-        place(cv, c, x, y, s * (1 - 0.1 * send), op * clamp(p * 3))
-    # AI 回复三步
-    for i, (s_txt, t0) in enumerate(zip(["吃透剧情", "推导人物心理过程", "设计表演"], T_STEPS)):
-        fr = prog(t, t0, t0 + 0.40)
-        if fr <= 0:
+        lit_t = T_STEPS[i]
+        lit = t >= lit_t
+        pop = 1 + 0.035 * math.sin(math.pi * prog(t, lit_t, lit_t + 0.3))
+        s = lerp(0.9, 1.0, eback(p, 1.4)) * pop
+        lay = pipe_card(i, lit)
+        place_c(cv, lay, x + PIPE_W / 2, y + PIPE_H / 2 + 40 * (1 - eo(p)), s, op * clamp(p * 2.5))
+        if i < 2:                                                    # 两卡之间的小箭头，下一步亮起时变琥珀色
+            ax = x + PIPE_W + PIPE_G / 2
+            on = t >= T_STEPS[i + 1] - 0.12
+            put_text(cv, "›", ax, y + PIPE_H / 2 - 4, 90, tuple(AMBER if on else GREY), SANSB, anchor="mm",
+                     op=op * clamp(p * 2.5), shadow=0)
+    X0, Y0 = X + PIPE_X, Y + PIPE_Y                                    # ①卡片左上角
+    X1 = X0 + PIPE_W + PIPE_G; X2 = X1 + PIPE_W + PIPE_G
+    # ① 荧光笔逐行划过，划出剧情标签
+    for k, row in enumerate([0, 2, 3]):
+        hp = eio(prog(t, T_STEPS[0] + k * 0.2, T_STEPS[0] + k * 0.2 + 0.25))
+        if hp > 0:
+            ln = [360, 300, 400, 250, 330][row]
+            wdt = max(1, int(ln * hp) + 16)
+            band = L(np.ones((24, wdt, 3), np.float32) * AMBER * 0.5, np.full((24, wdt), 0.5, np.float32))
+            place(cv, band, X0 + 46, Y0 + 150 + row * 36 - 12, op=op)
+    cp = eio(prog(t, T_STEPS[1] + 0.05, T_STEPS[1] + 0.85))          # ② 情绪一层层往上的曲线
+    if cp > 0:
+        pts = curve_pts() + [X1, Y0]
+        draw_line(cv, partial(pts, cp), 6, AMBER, op, glow=0.4)
+    for j, lab in enumerate(PLOT_TAGS):                                  # ①划出剧情标签 → ②飞到曲线节点上
+        t_in = T_STEPS[0] + 0.25 + j * 0.2
+        p = prog(t, t_in, t_in + 0.22)
+        if p <= 0:
             continue
-        lx, ly = P(200, 300 + i * 130)
-        if i < 2:
-            check_mark(cv, lx - 80 * s, ly + 16 * s, prog(t, t0 + 0.1, t0 + 0.4), op)
-        else:
-            for j in range(3):
-                ph = 0.55 + 0.45 * math.sin((t - t0) * 5 - j * 0.9)
-                place(cv, L(np.ones((12, 12, 3), np.float32) * AMBER * ph, rr_fill(12, 12, 6) * ph),
-                      lx - 82 * s + j * 22 * s, ly + 40 * s, s, op)
-        col = CREAM if i < 2 else AMBER
-        text_wipe(cv, s_txt, lx, ly, int(round(80 * s)), col, eio(fr), SERIF, op=op)
+        tx, ty = tag_pos0(j)
+        fp = eio(prog(t, T_STEPS[1] + j * 0.16, T_STEPS[1] + j * 0.16 + 0.45))
+        lay = tag(lab, fp > 0.5, 52)
+        nx, ny = CURVE[NODE_IDX[j]]
+        sx, sy = X0 + tx, Y0 + ty
+        ex, ey = X1 + nx - lay.w / 2, Y0 + ny - lay.h / 2
+        x_ = lerp(sx, ex, fp); y_ = lerp(sy, ey, fp) - 110 * math.sin(math.pi * fp)
+        sc = lerp(0.6, 1.0, eback(p, 1.8))
+        place(cv, lay, x_ + lay.w * (1 - sc) / 2, y_ + lay.h * (1 - sc) / 2, sc, op * clamp(p * 3))
+    # ③ 设计表演：小窗里播原片，标出眼神和嘴角
+    vx, vy, vw, vh = X2 + 30, Y0 + 120, PIPE_W - 60, 270
+    vp = eo(prog(t, T_STEPS[2], T_STEPS[2] + 0.3))
+    if t >= T_RANG + 0.6:
+        src = 5.40 + max(0.0, t - T_STEPS[2])
+        fr8 = RR("cd").get(min(src, 7.5))
+        fc = face_center("cd", 5.40, 6.60)
+        sv = vh / 1080 * 1.55
+        cxv, cyv = clamp_center(fc[0], fc[1] - 40, sv, vw, vh, W, H)
+        img = view(fr8, vw, vh, cxv, cyv, sv)
+        img = img * lerp(0.35, 1.0, vp)
+        draw_panel(cv, img, vx, vy, r=14, border=0.15, shadow=0, op=op)
+        if vp > 0:
+            lp = F.at("cd", src)
+            if lp is not None:
+                P = (lp - [cxv, cyv]) * sv + [vx + vw / 2, vy + vh / 2]
+                for part, dt in [("eyes", 0.15), ("mouth", 0.35)]:
+                    polys = np.concatenate([P[idx] for idx in PARTS[part]])
+                    b0 = polys.min(0) - 12; b1 = polys.max(0) + 12
+                    brk(cv, (b0[0], b0[1], b1[0], b1[1]), prog(t, T_STEPS[2] + dt, T_STEPS[2] + dt + 0.25), AMBER, 18, 3, op)
+        lo = eo(prog(t, T_STEPS[2] + 0.3, T_STEPS[2] + 0.55))
+        if lo > 0:
+            put_text(cv, "胜券在握 · 戏谑", vx, vy + vh + 30, 54, tuple(CREAM), SANSB, op=op * lo, shadow=0)
+    # ②得出结论 → 飞进③
+    cq = prog(t, T_STEPS[1] + 0.85, T_STEPS[1] + 1.10)
+    if cq > 0:
+        fly = eio(prog(t, T_STEPS[2] - 0.32, T_STEPS[2]))
+        o = op * eo(cq) * (1 - prog(t, T_STEPS[2] - 0.05, T_STEPS[2] + 0.05))
+        x = lerp(X1 + 30, X2 + 60, fly); y = lerp(Y0 + 446, Y0 + 230, fly) - 80 * math.sin(math.pi * fly)
+        put_text(cv, "我是来审判的", x, y, int(round(lerp(56, 40, fly))), tuple(AMBER), SERIF, op=o, shadow=0.6)
 
 
+# ------------------------------------------------------------------ SKILL.md
 DOC = (340, 70, 1240, 790)
 
 
@@ -903,7 +1259,6 @@ def beat_doc(cv, t):
     img = cv2.resize(hb, (w, h), interpolation=cv2.INTER_AREA) if s != 1 else hb.copy()
     x, y = DOC[0] + DOC[2] * (1 - s) / 2, DOC[1] + DOC[3] * (1 - s) / 2
     if s == 1:
-        # 高亮：第1步（行 2–3）、第2步（行 4–5）；第3步起压暗
         for blk, t0 in [((2, 3), T_YANJI), ((4, 5), T_YANJI + 0.35)]:
             q = eio(prog(t, t0, t0 + 0.45))
             if q > 0:
@@ -920,14 +1275,20 @@ def beat_doc(cv, t):
         put_text(cv, "前两步", 1640, 160, 120, tuple(AMBER), SERIF, vertical=True, op=o, s_=k, glow=0.3)
 
 
+def beat_blank(cv, t):
+    """69.62–72.12：剧本页回来，答案栏空着，三个问号依次蹦进去（之后由 page_card 接着缩小、丢进对话框）。"""
+    if 69.68 <= t < T_AI:
+        page_card(cv, t, CH[0], CH[1], 1.0)
+
+
 # ------------------------------------------------------------------ 合成
 def frame(t):
     cv = np.ascontiguousarray(background(t))
     cv = beat_title(cv, t)
     cv = beat_story(cv, t)
-    prompt_box(cv, t)
+    cv = beat_qm(cv, t)
     cv = beat_compare(cv, t)
-    beat_remake(cv, t)
+    corner_tag(cv, t)
     cv = beat_judge(cv, t)
     beat_page(cv, t)
     beat_chat1(cv, t)
@@ -950,7 +1311,7 @@ def render_range(a, b, out):
 
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第1版"
+    name = "第2版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
