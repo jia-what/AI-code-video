@@ -247,15 +247,16 @@ def emo_src(i, t):
     return t - SEG_IN[i]
 
 
-def scene_morph(t, k):
-    """第 k 个切点：A = 片段 k，B = 片段 k+1。两边各放慢到 0.5 倍补出叠化需要的 0.2 秒。"""
-    C = CUTS[k]
+def scene_morph(t, k, kb=None, C=None):
+    """切点：A = 片段 k，B = 片段 kb（默认 k+1）。两边各放慢到 0.5 倍补出叠化需要的 0.2 秒。t 与 C 同一时间轴。"""
+    kb = k + 1 if kb is None else kb
+    C = CUTS[k] if C is None else C
     q = prog(t, C - MD, C + MD)
     sa = CLIP_LEN[k] - MD + (t - (C - MD)) * 0.5
     sb = (t - (C - MD)) * 0.5
     A = f32(RR(f"e{k}").get(min(sa, CLIP_LEN[k] - 1 / 60)))
-    B = f32(RR(f"e{k + 1}").get(sb))
-    ga, gb = face_geo(emo_lm(k, sa)), face_geo(emo_lm(k + 1, sb))
+    B = f32(RR(f"e{kb}").get(sb))
+    ga, gb = face_geo(emo_lm(k, sa)), face_geo(emo_lm(kb, sb))
     e = eio(q)
     G = geo_lerp(ga, gb, e)
     A = warp_fill(A, sim(ga, G)); B = warp_fill(B, sim(gb, G))
@@ -265,15 +266,17 @@ def scene_morph(t, k):
 
 
 # ------------------------------------------------------------------ ③ 19.83–22.17：五个片段汇聚 + 表情细节/层次
-TW, TH, TG = 336, 560, 24
-TX0 = (W - (5 * TW + 4 * TG)) // 2
-TY = 150
+TILES = [0, 1, 2, 4]                 # 第3版：删掉惊恐，四格
+TW, TH, TG = 364, 590, 30
+TX0 = (W - (4 * TW + 3 * TG)) // 2
+TY = 130
 TILE_SRC = [(1.20, 0.30), (2.30, 0.30), (2.60, 0.30), (2.10, 0.30), (3.75, -0.08)]   # (起点, 速度)：慢放；期待接着末帧倒放
 CROP_H = 880
 
 
 def tile_rect(i):
-    return (TX0 + i * (TW + TG), TY, TW, TH)
+    j = TILES.index(i)
+    return (TX0 + j * (TW + TG), TY, TW, TH)
 
 
 @functools.lru_cache(maxsize=8)
@@ -319,7 +322,8 @@ def tile_geom(i, t):
         CX, CY = lerp(W / 2, cx, q), lerp(H / 2, cy, q)
         op = 1.0
     else:
-        q = eo(prog(t, CV0 + 0.08 + 0.07 * (3 - i), CV0 + 0.50 + 0.07 * (3 - i)))
+        j = TILES.index(i)
+        q = eo(prog(t, CV0 + 0.08 + 0.09 * (2 - j), CV0 + 0.50 + 0.09 * (2 - j)))
         X, Y, Wd, Hd = x - 260 * (1 - q), y, w, h
         SH, SW, CX, CY = sh, sh * w / h, cx, cy
         op = q
@@ -358,7 +362,8 @@ def contour_groups(P):
 
 def scene_converge(t):
     cv = bg(t)
-    for i in [0, 1, 2, 3, 4]:
+    for i in TILES:
+        j = TILES.index(i)
         (X, Y, Wd, Hd), (CX, CY, SW, SH), op = tile_geom(i, t)
         if op <= 0.003 or Wd < 8:
             continue
@@ -369,21 +374,21 @@ def scene_converge(t):
                    shadow=0.0 if full else 0.5, border=0.0 if full else 0.16)
         P = emo_lm(i, src) @ M[:, :2].T + M[:, 2] + [round(X), round(Y)]
         # 细节：五官轮廓逐个描出来（每格错开一点）
-        d0 = T_XIJIE - 0.12 + 0.07 * i
-        lay_q = eio(prog(t, T_CENGCI - 0.05 + 0.05 * i, T_CENGCI + 0.40 + 0.05 * i))   # 层次：三组拉开、依次点亮
+        d0 = T_XIJIE - 0.12 + 0.08 * j
+        lay_q = eio(prog(t, T_CENGCI - 0.05 + 0.06 * j, T_CENGCI + 0.40 + 0.06 * j))   # 层次：三组拉开、依次点亮
         for g, grp in enumerate(contour_groups(P)):
             q = eo(prog(t, d0 + 0.10 * g, d0 + 0.10 * g + 0.35))
             if q <= 0:
                 continue
             dy = [-7, 0, 5][g] * lay_q
-            lit = clamp((t - (T_CENGCI + 0.12 * g + 0.04 * i)) / 0.15)
+            lit = clamp((t - (T_CENGCI + 0.12 * g + 0.05 * j)) / 0.15)
             col = CREAM * (1 - lit) + AMBER * lit if lay_q > 0 else CREAM
             w_ = 1.7 + 0.3 * lit
             for pts in grp:
                 pts = pts + [0, dy]
                 draw_line(cv, partial(pts, q), w_, col, op * (0.62 + 0.16 * lit), glow=0.06 + 0.08 * lit)
         # 情绪名
-        lab_q = eo(prog(t, CV0 + 0.35 + 0.05 * i, CV0 + 0.65 + 0.05 * i))
+        lab_q = eo(prog(t, CV0 + 0.35 + 0.06 * j, CV0 + 0.65 + 0.06 * j))
         if lab_q > 0 and not full:
             lay = tag(EMO_NAMES[i], False, 52)
             place(cv, lay, X + (Wd - lay.w) / 2, Y + Hd - lay.h - 18, op=op * lab_q)
@@ -511,20 +516,189 @@ def big_word(s):
     return L(P.astype(np.float32), A.astype(np.float32))
 
 
+# ------------------------------------------------------------------ ⑤ 31.08–34.00：SKILL.md 纸张卡片（参考上一期 1:32 的样式）
+SK0, SK1 = 31.06, 34.02                        # 纸张场景（底片时间）
+SK_IN = (31.06, 31.32)                         # 从下往上滑进来
+SK_OUT = (33.78, 34.02)                        # 往上滑走，露出灰场，接点赞
+T_SK_LINE = 31.50                              # “业/演员级”：标题下划线
+T_SK_STEP = [32.08, 32.44, 32.80]              # “演技 / skill / 也给大家”：三步依次刷荧光笔
+PAPER_COL = np.array([236, 226, 192], np.float32) / 255
+INK_D = np.array([30, 25, 20], np.float32) / 255
+INK_G = np.array([92, 84, 72], np.float32) / 255
+HL = np.array([242, 160, 52], np.float32) / 255
+SK_DOC = [("title", "专业演员级演技SKILL.md"), ("sub", "工作流程"),
+          ("step", "第 1 步：读剧本，提取信息"), ("item", "人物、处境、关系和冲突，这一步只给自己看"), ("item", "理解这场戏的动机：他此刻最在乎什么"),
+          ("step", "第 2 步：推导心理过程"), ("item", "每个节拍：他为什么有这种情绪？"), ("item", "下一秒又意识到了什么？"),
+          ("step", "第 3 步：设计表演"), ("item", "面部表演 × 肢体表演 × 克制 × 递进"), ("item", "眼神 = 情绪 + 视线　嘴巴 = 情绪 + 微动作")]
+SK_STYLE = {"title": (SERIF, 100, INK_D, 132), "sub": (SANS, 42, INK_G, 70), "step": (SERIF, 66, INK_D, 88), "item": (SANS, 42, INK_G, 54)}
+SK_X, SK_Y = 190, 80
+
+
+@functools.lru_cache(maxsize=1)
+def paper_tex():
+    rng = np.random.default_rng(7)
+    lo = cv2.GaussianBlur(rng.standard_normal((H, W)).astype(np.float32), (0, 0), 45) * 9.0
+    mid = cv2.GaussianBlur(rng.standard_normal((H, W)).astype(np.float32), (0, 0), 6) * 1.2
+    fine = cv2.GaussianBlur(rng.standard_normal((H, W)).astype(np.float32), (0, 0), 0.8) * 0.5
+    n = (lo + mid + fine) * 0.022
+    yy, xx = np.mgrid[0:H, 0:W].astype(np.float32)
+    vig = 1 - 0.10 * (((xx - W / 2) / (W / 2)) ** 2 + ((yy - H / 2) / (H / 2)) ** 2)
+    return np.clip(PAPER_COL[None, None, :] * (1 + n)[..., None] * vig[..., None], 0, 1).astype(np.float32)
+
+
+def _ragged(w, h, seed, amp=4.0):
+    """荧光笔一笔：上下边缘抖动、两头不齐的条。"""
+    rng = np.random.default_rng(seed)
+    x = np.arange(w, dtype=np.float32)
+    def edge(a):
+        v = np.cumsum(rng.standard_normal(w)).astype(np.float32)
+        v = cv2.GaussianBlur((v - v.mean()).reshape(1, -1), (0, 0), 6).ravel()
+        return v / (np.abs(v).max() + 1e-6) * a
+    top, bot = edge(amp), edge(amp)
+    yy = np.arange(h, dtype=np.float32)[:, None]
+    m = np.clip(yy - (top[None, :] + amp), 0, 1) * np.clip((h - amp + bot[None, :]) - yy, 0, 1)
+    ends = np.clip(x / 10, 0, 1) * np.clip((w - x) / 10, 0, 1)
+    tex = 0.86 + 0.14 * cv2.GaussianBlur(rng.random((h, w)).astype(np.float32), (0, 0), 1.2)
+    return (m * ends[None, :] * tex).astype(np.float32)
+
+
+@functools.lru_cache(maxsize=1)
+def paper_doc():
+    """返回 (正文图层们, 荧光笔条们)。坐标都是整帧坐标。"""
+    from PIL import Image, ImageDraw
+    S = 2
+    rows, y = [], SK_Y
+    for kind, s_ in SK_DOC:
+        font, size, col, lh = SK_STYLE[kind]
+        f = fnt(font, size * S)
+        x = SK_X + (30 if kind == "item" else 0)
+        txt = ("· " + s_) if kind == "item" else s_
+        tw = int(f.getlength(txt) / S) + 8
+        im = Image.new("L", ((tw + 20) * S, int(size * 1.5) * S), 0)
+        ImageDraw.Draw(im).text((4 * S, int(size * 0.18) * S), txt, font=f, fill=255)
+        a = np.asarray(im.resize((tw + 20, int(size * 1.5)), Image.LANCZOS), np.float32) / 255
+        rng = np.random.default_rng(len(rows) + 3)
+        a = a * (0.80 + 0.20 * cv2.GaussianBlur(rng.random(a.shape).astype(np.float32), (0, 0), 0.9))   # 印刷墨的不均匀
+        rows.append(dict(kind=kind, x=x, y=y, a=a, col=col, tw=tw, size=size))
+        y += lh
+    # 荧光笔：标题下划线 + 三个步骤
+    hls = []
+    t_ = rows[0]
+    hls.append(dict(x=t_["x"] - 6, y=t_["y"] + int(t_["size"] * 1.22), w=t_["tw"] + 8, h=14, t=T_SK_LINE, seed=11))
+    for k, r in enumerate([r for r in rows if r["kind"] == "step"]):
+        hls.append(dict(x=r["x"] - 14, y=r["y"] + int(r["size"] * 0.30), w=r["tw"] + 22, h=int(r["size"] * 1.18),
+                        t=T_SK_STEP[k], seed=21 + k))
+    for h_ in hls:
+        h_["m"] = _ragged(h_["w"], h_["h"], h_["seed"], amp=3.0 if h_["h"] < 20 else 4.5)
+    return rows, hls
+
+
+def paper_frame(t):
+    cv = paper_tex().copy()
+    rows, hls = paper_doc()
+    for h_ in hls:                                                     # 荧光笔在字下面，从左往右刷
+        q = eio(prog(t, h_["t"], h_["t"] + 0.30))
+        if q <= 0:
+            continue
+        m = h_["m"].copy(); w = int(h_["w"] * q)
+        m[:, w:] = 0
+        y0, x0 = h_["y"], h_["x"]
+        cv[y0:y0 + m.shape[0], x0:x0 + m.shape[1]] *= 1 - m[..., None] * (1 - HL) * 0.92
+    dim = eio(prog(t, T_SK_STEP[0] - 0.10, T_SK_STEP[0] + 0.30))      # 刷荧光笔以后，小字退淡
+    for r in rows:
+        a = r["a"] * (1 - 0.45 * dim if r["kind"] in ("item", "sub") else 1.0)
+        y0, x0 = r["y"], r["x"]
+        hh, ww = a.shape
+        cv[y0:y0 + hh, x0:x0 + ww] = cv[y0:y0 + hh, x0:x0 + ww] * (1 - a[..., None]) + r["col"] * a[..., None]
+    # 慢推（以标题左上为中心）
+    z = 1 + 0.02 * eio(prog(t, SK_IN[0], SK_OUT[0]))
+    c = (SK_X, SK_Y)
+    M = np.float32([[z, 0, c[0] * (1 - z)], [0, z, c[1] * (1 - z)]])
+    return cv2.warpAffine(cv, M, (W, H), flags=cv2.INTER_LINEAR, borderMode=cv2.BORDER_REFLECT101)
+
+
+def scene_skill(t):
+    if t < SK_IN[0] + 0.05 and CP0 <= t < CP1:
+        under = scene_couple(t)
+    else:
+        under = bg(t)
+    qi = prog(t, *SK_IN); qo = prog(t, *SK_OUT)
+    if qi <= 0:
+        return under
+    pf = paper_frame(t)
+    e_in, e_out = eo(qi), eio(qo)
+    dy = H * (1 - e_in) - H * 1.05 * e_out
+    v = H * ((1 - eo(min(1, qi + 0.02))) - (1 - e_in)) + H * 1.05 * (eio(min(1, qo + 0.02)) - e_out)   # 每 0.02 进度的位移，估运动模糊
+    blur = int(min(80, abs(v) * 1.6))
+    if blur > 2:                                                      # 竖直方向运动模糊
+        k = np.ones((blur, 1), np.float32) / blur
+        pf = cv2.filter2D(pf, -1, k, borderType=cv2.BORDER_REPLICATE)
+    out = under.copy()
+    y0 = int(round(dy))
+    if y0 >= H or y0 <= -H:
+        return out
+    if y0 >= 0:
+        out[y0:] = pf[:H - y0]
+        sh = np.exp(-np.arange(min(60, y0), dtype=np.float32) / 18)[::-1] * 0.45         # 纸边投影
+        if len(sh):
+            out[y0 - len(sh):y0] *= (1 - sh)[:, None, None]
+    else:
+        out[:H + y0] = pf[-y0:]
+        sh = np.exp(-np.arange(min(60, H - (H + y0)), dtype=np.float32) / 18) * 0.45
+        n = min(len(sh), H - (H + y0))
+        out[H + y0:H + y0 + n] *= (1 - sh[:n])[:, None, None]
+    return out
+
+
 # ------------------------------------------------------------------ 主合成
-def frame(t):
+# 第3版：删掉“惊恐”复刻片（底片 12.517–16.067）和对应的音频，后面整体提前 3.55 秒。
+DEL0, DEL1 = CUTS[2], CUTS[3]
+DEL = DEL1 - DEL0
+NFR = 2135 - int(round(DEL * 60))
+
+
+def old_t(t):
+    return t if t < DEL0 else t + DEL
+
+
+def frame(tn):
+    if abs(tn - DEL0) < MD:                                           # 不舍 → 期待（新的接点）
+        cv = scene_morph(tn, 2, 4, DEL0)
+        return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
+    t = old_t(tn)
     if SCAN0 <= t < FILM_END_T:
         cv = scene_film(t)
-    elif any(abs(t - C) < MD for C in CUTS):
-        k = min(range(4), key=lambda j: abs(t - CUTS[j]))
+    elif any(abs(t - C) < MD for C in CUTS[:2]):
+        k = min(range(2), key=lambda j: abs(t - CUTS[j]))
         cv = scene_morph(t, k)
     elif CV0 <= t < CV1:
         cv = scene_converge(t)
+    elif SK0 <= t < SK1:
+        cv = scene_skill(t)
     elif CP0 <= t < CP1:
         cv = scene_couple(t)
     else:
         cv = base(t)
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
+
+
+WAV3 = os.path.join(SEG, "检查", "开头底片_删惊恐.wav")
+
+
+def make_wav():
+    """音频同样剪掉 12.517–16.067，接缝两边各 8 毫秒淡入淡出。"""
+    sr = 44100
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-i", WAV, "-f", "f32le", "-ac", "2", "-ar", str(sr), "-"],
+                         capture_output=True, check=True).stdout
+    a = np.frombuffer(raw, np.float32).reshape(-1, 2)
+    i0, i1 = int(round(DEL0 * sr)), int(round(DEL1 * sr))
+    n = int(0.008 * sr)
+    A, B = a[:i0].copy(), a[i1:].copy()
+    A[-n:] *= np.linspace(1, 0, n, dtype=np.float32)[:, None]
+    B[:n] *= np.linspace(0, 1, n, dtype=np.float32)[:, None]
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "f32le", "-ac", "2", "-ar", str(sr), "-i", "-",
+                    "-c:a", "pcm_s16le", WAV3], input=np.vstack([A, B]).tobytes(), check=True)
+    return WAV3
 
 
 def render_range(f0, f1, out):
@@ -539,7 +713,7 @@ def render_range(f0, f1, out):
 def main():
     from PIL import Image
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "开头_第2版"
+    name = "开头_第3版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
@@ -558,7 +732,7 @@ def main():
     open(lst, "w").write("".join(f"file 'chunk_{i}.mp4'\n" for i in range(n)))
     out = os.path.join(SEG, f"{name}.mp4")
     subprocess.run(["ffmpeg", "-v", "error", "-y", "-f", "concat", "-safe", "0", "-i", lst, "-c", "copy", out], check=True)
-    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", out, "-i", WAV, "-map", "0:v", "-map", "1:a", "-c:v", "copy",
+    subprocess.run(["ffmpeg", "-v", "error", "-y", "-i", out, "-i", make_wav(), "-map", "0:v", "-map", "1:a", "-c:v", "copy",
                     "-c:a", "aac", "-b:a", "192k", "-shortest", os.path.join(SEG, f"{name}_带音频预览.mp4")], check=True)
     print("done", out)
 
