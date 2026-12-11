@@ -1,4 +1,4 @@
-"""第3段（口播 1:24.60–2:06.50）渲染工程：1920×1080 / 60fps，无声。
+"""第3段（口播 1:24.60–2:11.90）渲染工程：1920×1080 / 60fps，无声。
 
 用法：
   python3 render.py                 # 4 进程并行渲染全段，拼接，生成口播预览
@@ -26,7 +26,7 @@ from r2 import (W, H, FPS, L, place, place_c, put_text, draw_panel, cover, rr_fi
                 ink_spread, PAPER_IMG, INKC, BRNC, GREY_L, RED, PARTS, canvas_size)
 
 ROOT, SRC = r1.ROOT, r1.SRC
-T0, T1 = 84.60, 126.60
+T0, T1 = 84.60, 131.90
 NFR = int(round((T1 - T0) * FPS))
 P_CD = r2.P_CD
 CD_PRE = r2.CD_PRE                                      # 特写：裁掉底部 24%（硬字幕）
@@ -554,28 +554,74 @@ def beat_see(cv, t):
     return out
 
 
-# ------------------------------------------------------------------ 112.4–126.5：层次感 —— 力度曲线（十 → 一）
+# ------------------------------------------------------------------ 112.8–131.9：层次感 —— 左边力度曲线（十 → 一），右边原片
 NUMS = "十九八七六五四三二一"
-CH_FULL = (170, 200, 1580, 600)        # 曲线区 x, y, w, h（数字标在下面）
+CH_FULL = (170, 200, 1480, 600)        # 曲线区 x, y, w, h（数字标在下面）；第37句总结时放大回来
 CH_LEFT = (80, 200, 820, 520)
 # 每个数字的“力度”（0 底，1 顶）——按原片表演：十加重 → 九到六放慢、压着戏谑 → 最后四秒一路往上
 LEVEL = [0.45, 0.34, 0.30, 0.26, 0.24, 0.29, 0.38, 0.52, 0.67, 0.80]   # 顶点也压在“嘶吼”线下面：克制
+# 原片里每个数字喊出的时间（按原片音频起音）
+NUM_ON = [1.88, 2.88, 3.70, 4.48, 6.52, 7.55, 8.48, 10.50, 12.05, 13.90]
+# 右侧小窗：口播时间 → 原片时间（分段线性，段与段之间是硬切）
+PANEL_MAP = [
+    [(T_CHART, 0.05), (T_TA, 1.62), (117.30, 1.80), (118.86, 2.75)],     # “时间差不多咯”慢放 → 十（拉长）
+    [(118.86, 2.75), (120.10, 4.33)],                                    # 九、八（略快）
+    [(120.10, 6.10), (121.38, 7.38)],                                    # 跳过人群镜头 → 六落在“戏谑”
+    [(121.38, 7.45), (T_ZUIHOU, 8.12)],                                  # 五（全景）
+    [(T_ZUIHOU, 8.50), (T_ZUIHOU + 0.80, 9.30)],                         # 四
+    [(T_ZUIHOU + 0.80, 10.55), (T_ZUIHOU + 1.50, 11.25)],                # 三（全景）
+    [(T_ZUIHOU + 1.50, 12.00), (T_ZUIHOU + 4.32, 14.82)],                # 二、一，之后定格
+]
+T_QXZY, T_KEZHI2, T_CENGCENG, T_BAOFA, T_SUOYOU, T_DIAOMAN = 126.70, 127.24, 127.90, 129.48, 130.51, 131.45
+T_SUM = T_QXZY                                                     # 第37句：小窗收走，曲线放大做总结
+
+
+def panel_src(t):
+    seg = PANEL_MAP[0]
+    for s_ in PANEL_MAP:
+        if t >= s_[0][0]:
+            seg = s_
+    xs, ys = zip(*seg)
+    return float(np.interp(t, xs, ys))
+
+
+def is_wide(src):
+    return 4.35 <= src < 5.283 or 7.5 <= src < 8.467 or 10.5 <= src < 12.0
+
+
+def up_at(src):
+    """原片时间 → 曲线进度（第几个数字，浮点；-1 = 还没开始数）。"""
+    if src < NUM_ON[0]:
+        return -1.0
+    i = max(k for k in range(10) if src >= NUM_ON[k])
+    return i - 1 + clamp((src - NUM_ON[i]) / 0.45)              # 喊出这个数的 0.45 秒里，曲线走到它的点上
+
+
+def chart_up(t):
+    if t >= T_SUM:
+        return 9.0
+    return up_at(panel_src(t))
+
+
+def _current_num(t):
+    if t >= T_SUM:
+        return -1
+    src = panel_src(t)
+    return max([k for k in range(10) if src >= NUM_ON[k]], default=-1)
 
 
 def num_x(i, t):
-    """数字的横向位置（0..1）。“放慢节奏”时九到六之间拉开。"""
-    base = np.linspace(0, 1, 10)
+    """数字的横向位置（0..1）。“放慢节奏”时九到六之间拉开一点。"""
     sp = eio(prog(t, T_FANGMAN, T_FANGMAN + 0.6)) * (1 - eio(prog(t, T_ZUIHOU, T_ZUIHOU + 0.45)))
     wts = np.ones(9)
-    wts[0:4] *= 1 + 0.5 * sp                                    # 十→六 之间的间隔变宽
-    wts[4:] *= 1 - 0.35 * sp
+    wts[0:4] *= 1 + 0.2 * sp
+    wts[4:] *= 1 - 0.15 * sp
     xs = np.concatenate([[0], np.cumsum(wts)]) / wts.sum()
     return 0.05 + 0.92 * xs[i]
 
 
 def chart_rect(t):
-    q = eio(prog(t, T_ZUIHOU, T_ZUIHOU + 0.45))
-    return r2.rect_lerp(CH_FULL, CH_LEFT, q)
+    return r2.rect_lerp(CH_LEFT, CH_FULL, eio(prog(t, T_SUM + 0.10, T_SUM + 0.60)))
 
 
 def to_xy(rect, u, v):
@@ -583,15 +629,26 @@ def to_xy(rect, u, v):
     return x + w * u, y + h * (1 - v)
 
 
-def curve_upto(t):
-    """曲线已经画到第几个数字（浮点）。"""
-    if t < T_TA:
-        return -1
-    if t < T_ZAI:                                              # 十
-        return 0.0 + 0.0 * prog(t, T_TA, T_HANCHU)
-    if t < T_ZHIDAO:                                           # 九 … 六
-        return 4.0 * eio(prog(t, T_FANGMAN - 0.1, T_XIXUE + 0.3))
-    return 4.0 + 5.0 * _play_pos(t)
+def level_at(u):
+    if u < 0:
+        return 0.0
+    n = int(min(8, math.floor(u)))
+    return lerp(LEVEL[n], LEVEL[min(9, n + 1)], u - n) if u < 9 else LEVEL[9]
+
+
+def curve_pts(rect, t, up):
+    pts = [to_xy(rect, num_x(0, t), 0)]
+    if up < 0:                                                   # 十：一下子顶上去（加重语气）
+        q = eback(clamp(up + 1), 1.4)
+        b = pts[0]; top = to_xy(rect, num_x(0, t), LEVEL[0])
+        return np.array([b, (b[0], lerp(b[1], top[1], q))], np.float32)
+    n = int(math.floor(up))
+    for i in range(0, n + 1):
+        pts.append(to_xy(rect, num_x(i, t), LEVEL[i]))
+    if up > n and n < 9:
+        a = up - n
+        pts.append(to_xy(rect, lerp(num_x(n, t), num_x(n + 1, t), a), lerp(LEVEL[n], LEVEL[n + 1], a)))
+    return smooth_poly(pts)
 
 
 def beat_chart(cv, t):
@@ -600,76 +657,123 @@ def beat_chart(cv, t):
     pin = eo(prog(t, T_CHART + 0.10, T_CHART + 0.50))
     rect = chart_rect(t)
     x, y, w, h = rect
+    full = eio(prog(t, T_SUM + 0.10, T_SUM + 0.60))
     # 坐标轴
     axc = np.array([0.55, 0.53, 0.50], np.float32)
     draw_line(cv, [(x, y + h), (x + w * pin, y + h)], 4, axc, 1.0)
     draw_line(cv, [(x, y + h), (x, y + h - h * pin)], 4, axc, 1.0)
     put_text(cv, "力度", x - 10, y - 74, 56, tuple(GREY_L), SANSB, op=pin)
-    # 数字
+    cur = _current_num(t)
     for i, n in enumerate(NUMS):
         o = eo(prog(t, T_CHART + 0.15 + i * 0.05, T_CHART + 0.45 + i * 0.05))
         if o <= 0:
             continue
-        u = num_x(i, t)
-        px, py = to_xy(rect, u, 0)
-        cur = _current_num(t) == i
-        col = AMBER if cur else CREAM * 0.85
-        sz = int(lerp(60, 50, eio(prog(t, T_ZUIHOU, T_ZUIHOU + 0.45))))
-        put_text(cv, n, px, py + 18, sz if not cur else sz + 10, tuple(col), SERIF, anchor="mt", op=o)
-    # 夸张邪魅的嘶吼：一条从头到尾顶格的灰色虚线，然后划掉
+        px, py = to_xy(rect, num_x(i, t), 0)
+        col = AMBER if cur == i else CREAM * 0.85
+        sz = int(lerp(50, 60, full))
+        put_text(cv, n, px, py + 18, sz + (6 if cur == i else 0), tuple(col), SERIF, anchor="mt", op=o)
+    # 夸张邪魅的嘶吼：一条顶格的灰色虚线，然后划掉
     if t >= T_KUAZHANG:
         q = eio(prog(t, T_KUAZHANG, T_KUAZHANG + 0.5))
         fo = 1 - 0.6 * eio(prog(t, T_TA - 0.4, T_TA))
-        lo_ = fo * (1 - eio(prog(t, T_ZUIHOU, T_ZUIHOU + 0.4)))      # 压缩到左边以后只留虚线
+        fo = fo + (0.75 - fo) * eio(prog(t, T_KEZHI2 - 0.2, T_KEZHI2 + 0.2))   # 讲“克制”时虚线重新亮一点
         p0, p1 = to_xy(rect, 0, 0.97), to_xy(rect, 1, 0.97)
         dashed(cv, p0, p1, q, GREY_L, 5, 0.8 * fo)
         lay = tag("夸张邪魅的嘶吼", False, 52)
         lx, ly = (p0[0] + p1[0]) / 2 - lay.w / 2, p0[1] + 22
-        o = eo(prog(t, T_KUAZHANG + 0.1, T_KUAZHANG + 0.4)) * lo_
-        place(cv, lay, lx, ly, op=o)
-        sp = eio(prog(t, T_KUAZHANG + 0.9, T_KUAZHANG + 1.2))
-        if sp > 0:
-            draw_line(cv, [(lx - 8, ly + lay.h / 2), (lx - 8 + (lay.w + 16) * sp, ly + lay.h / 2)], 6, RED, o)
-            for d_ in (1, -1):
-                draw_line(cv, [(lx + lay.w + 30, ly + lay.h / 2 - 22 * d_), (lx + lay.w + 74, ly + lay.h / 2 + 22 * d_)], 6, RED, o * sp)
+        o = eo(prog(t, T_KUAZHANG + 0.1, T_KUAZHANG + 0.4)) * (1 - 0.6 * eio(prog(t, T_TA - 0.4, T_TA))) \
+            * (1 - eio(prog(t, T_ZUIHOU, T_ZUIHOU + 0.4)))
+        if o > 0:
+            place(cv, lay, lx, ly, op=o)
+            sp = eio(prog(t, T_KUAZHANG + 0.9, T_KUAZHANG + 1.2))
+            if sp > 0:
+                draw_line(cv, [(lx - 8, ly + lay.h / 2), (lx - 8 + (lay.w + 16) * sp, ly + lay.h / 2)], 6, RED, o)
+                for d_ in (1, -1):
+                    draw_line(cv, [(lx + lay.w + 30, ly + lay.h / 2 - 22 * d_), (lx + lay.w + 74, ly + lay.h / 2 + 22 * d_)], 6, RED, o * sp)
+    up = chart_up(t)
+    # 第37句：胃口吊满 —— 曲线下面从左往右灌满
+    fq = eio(prog(t, T_SUOYOU, T_DIAOMAN + 0.15))
+    if fq > 0 and up >= 9:
+        sm = curve_pts(rect, t, 9.0)
+        xe = x + w * fq
+        poly = [p for p in sm if p[0] <= xe]
+        if len(poly) > 1:
+            base_y = y + h
+            pg = np.array(poly + [(poly[-1][0], base_y), (poly[0][0], base_y)], np.float32)
+            x0_, y0_ = pg.min(0) - 2; x1_, y1_ = pg.max(0) + 2
+            mm = np.zeros((int(y1_ - y0_) + 1, int(x1_ - x0_) + 1), np.float32)
+            cv2.fillPoly(mm, [((pg - [x0_, y0_]) * 16).astype(np.int32)], 1.0, cv2.LINE_AA, shift=4)
+            gy = np.linspace(1.0, 0.35, mm.shape[0], dtype=np.float32)[:, None]
+            a_ = mm * gy * 0.42
+            place(cv, L(np.ones(mm.shape + (3,), np.float32) * AMBER * a_[..., None], a_), x0_, y0_)
+    # 第37句：一层层往上推 —— 六到一之间的台阶
+    if t >= T_CENGCENG - 0.05:
+        for j in range(4, 9):
+            q = eo(prog(t, T_CENGCENG + (j - 4) * 0.17, T_CENGCENG + (j - 4) * 0.17 + 0.22))
+            if q <= 0:
+                continue
+            a = to_xy(rect, num_x(j, t), LEVEL[j]); b = to_xy(rect, num_x(j + 1, t), LEVEL[j + 1])
+            st = [(a[0], a[1] + 26), (b[0], a[1] + 26), (b[0], b[1] + 26)]
+            draw_line(cv, partial(st, q), 5, CREAM, 0.85, glow=0.2)
+        o, k = stamp(t, T_CENGCENG + 0.45, 0.22, 0.2)
+        if o > 0:
+            a = to_xy(rect, num_x(6, t), LEVEL[6])
+            lay = tag("一层层往上推", True, 56)
+            place(cv, lay, a[0] + 40, a[1] + 70, op=o)
     # 真实曲线
-    up = curve_upto(t)
-    if up >= 0:
-        pts = [to_xy(rect, num_x(0, t), 0)] if up >= 1 else []   # 曲线一直从“十”的那一下顶起开始
-        n = int(math.floor(up))
-        for i in range(0, n + 1):
-            pts.append(to_xy(rect, num_x(i, t), LEVEL[i]))
-        if up > n and n < 9:
-            a = up - n
-            u0, u1 = num_x(n, t), num_x(n + 1, t)
-            pts.append(to_xy(rect, lerp(u0, u1, a), lerp(LEVEL[n], LEVEL[n + 1], a)))
-        if len(pts) == 1:                                        # 十：一下子顶上去（加重语气）
-            b = to_xy(rect, num_x(0, t), 0)
-            q = eback(prog(t, T_TA + 0.5, T_HANCHU - 0.1), 1.4)
-            pts = [b, (b[0], lerp(b[1], pts[0][1], q))]
-        sm = smooth_poly(pts)
+    if up > -1:
+        sm = curve_pts(rect, t, up)
         draw_line(cv, sm, 7, AMBER, 1.0, glow=0.5)
         dot(cv, sm[-1][0], sm[-1][1], 12, AMBER, 1.0)
-    # 节点标签
-    for i, lab, t0 in [(0, "加重语气", T_HANCHU - 0.2), (4, "放慢 · 戏谑", T_XIXUE), (9, "兴奋", T_XINGFEN)]:
+    # 节点标签（第37句开始时前两个先退掉，给台阶让位置）
+    off = 1 - eio(prog(t, T_SUM, T_SUM + 0.3))
+    for i, lab, t0, op_ in [(0, "加重语气", T_HANCHU - 0.2, off), (4, "放慢 · 戏谑", T_XIXUE, off),
+                            (9, "兴奋", T_XINGFEN, 1 - eio(prog(t, T_BAOFA - 0.2, T_BAOFA))), (9, "爆发点", T_BAOFA, 1.0)]:
         o, k = stamp(t, t0, 0.22, 0.2)
+        o *= op_
         if o <= 0:
             continue
         px, py = to_xy(rect, num_x(i, t), LEVEL[i])
         lay = tag(lab, True, 56 if i < 9 else 64)
-        if i == 9:                                               # 顶点：标签放在点的左边
+        if i == 9 and full > 0.5:                               # 放大以后：顶点标签放在点的右边
+            lx, ly = px + 30, py - lay.h / 2
+        elif i == 9:                                            # 压缩在左边时：放在点的左边
             lx, ly = px - lay.w - 28, py - lay.h / 2
         else:
             lx, ly = clamp(px - lay.w / 2, x + 10, x + w - lay.w), py - lay.h - 34
         place(cv, lay, lx + lay.w * (1 - k) / 2, ly + lay.h * (1 - k) / 2, k, o)
+    # 爆发点：顶点炸开一圈短线
+    q = prog(t, T_BAOFA, T_BAOFA + 0.5)
+    if q > 0:
+        px, py = to_xy(rect, num_x(9, t), LEVEL[9])
+        for a in np.linspace(0, 2 * math.pi, 10, endpoint=False):
+            r0, r1 = lerp(18, 40, eo(q)), lerp(30, 78, eo(q))
+            draw_line(cv, [(px + r0 * math.cos(a), py + r0 * math.sin(a)), (px + r1 * math.cos(a), py + r1 * math.sin(a))],
+                      5, AMBER, 1 - 0.6 * q, glow=0.4)
+    # 克制：顶点和嘶吼线之间留着的余量
+    q = eo(prog(t, T_KEZHI2, T_KEZHI2 + 0.35))
+    if q > 0:
+        px, py = to_xy(rect, num_x(9, t), LEVEL[9]); _, cy = to_xy(rect, 0, 0.97)
+        xa = px - 70
+        y0, y1 = py - 10, cy + 10
+        ym = lerp(y0, y1, q)
+        draw_line(cv, [(xa, y0), (xa, ym)], 4, CREAM, 0.9)
+        for yy_, sgn in ((y0, 1), (ym, -1)):
+            draw_line(cv, [(xa - 12, yy_ - 12 * sgn), (xa, yy_), (xa + 12, yy_ - 12 * sgn)], 4, CREAM, 0.9 * (q if sgn < 0 else 1))
+        lay = tag("克制", True, 56)
+        place(cv, lay, xa - lay.w - 20, (y0 + y1) / 2 - lay.h / 2, op=q)
+    # 胃口吊满
+    o, k = stamp(t, T_DIAOMAN, 0.24, 0.2)
+    if o > 0:
+        put_text(cv, "胃口吊满", x + w * 0.42, y + h * 0.18, 96, tuple(AMBER), SERIF, anchor="mm", op=o, s_=k, glow=0.3)
     # 最后四秒括号
     if t >= T_ZUIHOU:
-        q = eo(prog(t, T_ZUIHOU + 0.3, T_ZUIHOU + 0.6))
+        q = eo(prog(t, T_ZUIHOU + 0.3, T_ZUIHOU + 0.6)) * (1 - eio(prog(t, T_SUM, T_SUM + 0.3)))
         a, b = to_xy(rect, num_x(6, t) - 0.03, 0), to_xy(rect, num_x(9, t) + 0.03, 0)
         yb = a[1] + 100
-        draw_line(cv, [(a[0], yb - 14), (a[0], yb), (lerp(a[0], b[0], q), yb)] + ([(b[0], yb), (b[0], yb - 14)] if q >= 1 else []),
-                  4, AMBER, q)
         if q > 0:
+            draw_line(cv, [(a[0], yb - 14), (a[0], yb), (lerp(a[0], b[0], q), yb)] + ([(b[0], yb), (b[0], yb - 14)] if q >= 1 else []),
+                      4, AMBER, q)
             put_text(cv, "最后四秒", (a[0] + b[0]) / 2, yb + 12, 52, tuple(AMBER), SANSB, anchor="mt", op=q, shadow=0.6)
 
 
@@ -686,86 +790,50 @@ def smooth_poly(pts):
     return np.array(out, np.float32)
 
 
-# 最后四秒的原片：四（特写）→ 三（全景）→ 二、一（特写连着）
-LAST4 = [(T_ZUIHOU, 8.50, False, 6), (T_ZUIHOU + 0.80, 10.55, True, 7), (T_ZUIHOU + 1.50, 12.00, False, 8)]
-ONE_SRC = 13.90                                               # 喊“一”
-
-
-def last4_src(t):
-    cur = LAST4[0]
-    for seg in LAST4:
-        if t >= seg[0]:
-            cur = seg
-    src = cur[1] + (t - cur[0])
-    if cur is LAST4[-1]:
-        src = min(src, 14.82)
-    return cur, src
-
-
-def _play_pos(t):
-    """0..1：曲线从“六”画到“一”的进度，跟着画面里正在喊的数字走。"""
-    if t < T_ZUIHOU:
-        return 0.0
-    cur, src = last4_src(t)
-    i = cur[3]
-    if i < 8:
-        base = (i - 6) + prog(t, cur[0], cur[0] + 0.8)
-        return clamp((base + 2) / 5)                           # 6→0.4 … 8→0.8
-    return clamp((8 - 4 + clamp((src - 12.0) / (ONE_SRC - 12.0))) / 5)
-
-
-def _current_num(t):
-    if t < T_TA:
-        return -1
-    if t < T_ZAI:
-        return 0
-    if t < T_ZHIDAO:
-        return 4 if t >= T_XIXUE - 0.2 else -1
-    if t < T_ZUIHOU:
-        return -1
-    cur, src = last4_src(t)
-    if cur[3] == 8 and src >= ONE_SRC - 0.05:
-        return 9
-    return cur[3]
-
-
-def beat_last4(cv, t):
-    if t < T_ZUIHOU:
+def beat_panel(cv, t):
+    """右侧原片小窗 + 面部肌肉 / 声量两条表（层次感一开始就在，第37句时收走）。"""
+    if t < T_CHART or t >= T_SUM + 0.5:
         return
-    p = eo(prog(t, T_ZUIHOU, T_ZUIHOU + 0.40))
-    cur, src = last4_src(t)
-    fr = cd_frame(src, cur[2])
+    p = eo(prog(t, T_CHART + 0.15, T_CHART + 0.55)) * (1 - eio(prog(t, T_SUM, T_SUM + 0.45)))
+    if p <= 0:
+        return
+    src = panel_src(t)
+    fr = cd_frame(src, is_wide(src))
     PX, PY, PW, PH = 960, 120, 900, 506
     img = cv2.resize(fr, (PW, PH), interpolation=cv2.INTER_AREA)
-    draw_panel(cv, img, PX + 60 * (1 - p), PY, r=18, border=0.2, amber=0.6, op=p)
-    lay = tag(NUMS[_current_num(t)] if _current_num(t) >= 0 else "四", True, 64)
-    place(cv, lay, PX + 26, PY + 26, op=p)
-    # 两条表：面部肌肉、声量
-    lvl = LEVEL[6] + (1 - LEVEL[6]) * _play_pos(t) ** 1.4
-    lvl = lvl * (0.94 + 0.06 * math.sin(t * 23))                # 一点抖动，像实时电平
-    for k, (lab, off) in enumerate([("面部肌肉", 0.0), ("声量", 0.05)]):
-        y = PY + PH + 34 + k * 84
-        put_text(cv, lab, PX, y - 4, 56, tuple(CREAM), SANSB, op=p)
-        bx, bw, bh = PX + 270, PW - 270, 34
+    dx = 60 * (1 - eo(prog(t, T_CHART + 0.15, T_CHART + 0.55))) + 120 * eio(prog(t, T_SUM, T_SUM + 0.45))
+    draw_panel(cv, img, PX + dx, PY, r=18, border=0.2, amber=0.6, op=p)
+    cur = _current_num(t)
+    if cur >= 0:
+        lay = tag(NUMS[cur], True, 64)
+        place(cv, lay, PX + dx + 26, PY + 26, op=p)
+    u = up_at(src)
+    v = 0.12 if u <= -1 else clamp((level_at(max(0.0, u)) - 0.18) / 0.70)
+    v = v * (0.95 + 0.05 * math.sin(t * 23))                    # 一点抖动，像实时电平
+    for k_, (lab, off) in enumerate([("面部肌肉", 0.0), ("声量", 0.05)]):
+        yy = PY + PH + 34 + k_ * 84
+        put_text(cv, lab, PX + dx, yy - 4, 56, tuple(CREAM), SANSB, op=p)
+        bx, bw, bh = PX + dx + 270, PW - 270, 34
         m = rr_fill(bw, bh, 10)
-        place(cv, L(np.full((bh, bw, 3), 0.22, np.float32) * m[..., None], m), bx, y + 8, op=p)
-        v = clamp(lvl - off)
-        fw = max(2, int(bw * v))
+        place(cv, L(np.full((bh, bw, 3), 0.22, np.float32) * m[..., None], m), bx, yy + 8, op=p)
+        vv = clamp(v - off)
+        fw = max(2, int(bw * vv))
         mm = rr_fill(fw, bh, 10)
         grad = np.linspace(0, 1, fw, dtype=np.float32)[None, :, None]
-        colr = AMBER * (1 - grad * (v > 0.8)) + RED * grad * (v > 0.8)
-        place(cv, L(np.broadcast_to(colr, (bh, fw, 3)) * mm[..., None], mm), bx, y + 8, op=p)
+        colr = AMBER * (1 - grad * (vv > 0.8)) + RED * grad * (vv > 0.8)
+        place(cv, L(np.broadcast_to(colr, (bh, fw, 3)) * mm[..., None], mm), bx, yy + 8, op=p)
     o, k = stamp(t, T_YONGLI, 0.22, 0.2)
     if o > 0:
         f_ = fnt(SERIF, 60).getlength("越喊越用力")
-        put_text(cv, "越喊越用力", PX + PW - f_, PY + PH + 200, 60, tuple(AMBER), SERIF, op=o, s_=k)
+        put_text(cv, "越喊越用力", PX + dx + PW - f_, PY + PH + 200, 60, tuple(AMBER), SERIF, op=o * p, s_=k)
 
 
 def beat_kuazhang_hint(cv, t):
-    """112.4–113.8：右上的“？”（层次感从哪来）。"""
+    """层次感从哪来：曲线区中间的“层次感？”。"""
     o = eo(prog(t, T_CHART + 0.2, T_CHART + 0.5)) * (1 - eio(prog(t, T_CHEN2 + 0.1, T_CHEN2 + 0.4)))
     if o > 0:
-        put_text(cv, "层次感？", 965, 470, 150, tuple(AMBER), SERIF, anchor="mm", op=o, glow=0.3)
+        x, y, w, h = CH_LEFT
+        put_text(cv, "层次感？", x + w / 2, y + h * 0.45, 130, tuple(AMBER), SERIF, anchor="mm", op=o, glow=0.3)
 
 
 # ------------------------------------------------------------------ 合成
@@ -777,7 +845,7 @@ def frame(t):
     cv = beat_see(cv, t)
     beat_chart(cv, t)
     beat_kuazhang_hint(cv, t)
-    beat_last4(cv, t)
+    beat_panel(cv, t)
     return (np.clip(cv, 0, 1) * 255 + 0.5).astype(np.uint8)
 
 
