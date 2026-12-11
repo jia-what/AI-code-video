@@ -373,14 +373,61 @@ def _yaw_at(src):
     return float((nose[0] - (le[0] + re[0]) / 2) / np.linalg.norm(re - le))
 
 
+# 6 的镜头里他直视镜头，看不到对面是谁：左边弹出小窗（锅盖头正脸，取自“3”的全景），虚线从他眼睛连过去；
+# 切到“5”时小窗飞进锅盖头背影的框里并淡掉，交代是同一个人。
+GUO_SRC = 10.60
+GUO_C = (1390, 822)                                            # 全景里锅盖头脸的中心（画面坐标）
+GUO_CROP = (480, 360)
+INSET = (70, 300, 440, 330)
+
+
+@functools.lru_cache(maxsize=1)
+def guo_img():
+    raw = subprocess.run(["ffmpeg", "-v", "error", "-ss", f"{GUO_SRC:.4f}", "-i", P_CD, "-vf",
+                          CD_WIDE + f",scale={W}:{H}:flags=lanczos", "-frames:v", "1", "-f", "rawvideo",
+                          "-pix_fmt", "rgb24", "-"], capture_output=True, check=True).stdout
+    fr = np.frombuffer(raw, np.uint8).reshape(H, W, 3)
+    cw, ch = GUO_CROP
+    x0 = int(clamp(GUO_C[0] - cw / 2, 0, W - cw)); y0 = int(clamp(GUO_C[1] - ch / 2, 0, H - ch))
+    return f32(fr[y0:y0 + ch, x0:x0 + cw].copy())
+
+
+def guo_inset(cv, t, src, g=None):
+    a = eo(prog(t, T_653[0] + 0.02, T_653[0] + 0.16))
+    fly = eio(prog(t, T_653[1], T_653[1] + 0.26))
+    if a <= 0 or fly >= 1:
+        return
+    x, y, w, h = INSET
+    k = lerp(0.86, 1.0, a)
+    if g is not None:                                           # 飞进“5”里锅盖头背影的框
+        tx, ty, tw, th = g[0] - 80, g[1] - 90, 160, 180
+        x, y, w, h = lerp(x, tx, fly), lerp(y, ty, fly), lerp(w, tw, fly), lerp(h, th, fly)
+    else:
+        x, y, w, h = x + w * (1 - k) / 2, y + h * (1 - k) / 2, w * k, h * k
+    op = a * (1 - fly)
+    im = cv2.resize(guo_img(), (max(4, int(w)), max(4, int(h))), interpolation=cv2.INTER_AREA)
+    draw_panel(cv, im, x, y, r=18, op=op, border=0.2, amber=0.9 * op)
+    if g is None:
+        # 小窗里框住锅盖头的脸
+        brk(cv, (x + w * 0.27, y + h * 0.10, x + w * 0.73, y + h * 0.78), a, AMBER, 26, 4, op, glow=0.3)
+        lp = face_pts(src)
+        if lp is not None:
+            e = lp[33] if lp[33][0] < lp[263][0] else lp[263]       # 画面左边那只眼
+            q = eo(prog(t, T_653[0] + 0.06, T_653[0] + 0.26))
+            dashed(cv, (e[0] - 40, e[1] + 10), (x + w + 14, y + h * 0.48), q, AMBER, 5, 0.9 * op,
+                   phase=t * 1.6, glow=0.3)
+
+
 def mark_653(cv, t, shot, src):
     """6/5/3：每个镜头里标出他冲着喊的人（锅盖头）。"""
     gl = eo(prog(t, T_GUO - 0.05, T_GUO + 0.25))               # “锅盖头”之后变琥珀色 + 聚光
-    if shot == "D":                                             # 6：只亮右上角的数字，不加指向标记
+    if shot == "D":                                             # 6：他盯着镜头喊 → 左边小窗放镜头这一侧的人（锅盖头正脸）
+        guo_inset(cv, t, src)
         return
     if shot == "E":
         g = TR.at("E_guo", src); c = TR.at("E_chen", src)
         p = eo(prog(t, T_653[1], T_653[1] + 0.25))
+        guo_inset(cv, t, src, g)
         dashed(cv, (c[0], c[1] + 10), (g[0] + 40, g[1]), p, AMBER, 5, 0.9, phase=t * 1.6, glow=0.3)
         brk(cv, (g[0] - 80, g[1] - 90, g[0] + 80, g[1] + 90), p, AMBER, 30, 4, p, glow=0.3)
         return
@@ -1016,7 +1063,7 @@ def render_range(a, b, out):
 
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第3版"
+    name = "第4版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
