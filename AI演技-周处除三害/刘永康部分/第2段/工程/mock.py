@@ -4,11 +4,12 @@ import numpy as np, cv2
 from PIL import Image, ImageDraw
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-sys.path.insert(0, os.path.join(HERE, "..", "..", "第1段", "工程"))
 sys.path.insert(0, HERE)
-import render as r1                                     # 复用第1段的合成/文字工具
+import importlib.util                                   # 复用第1段的合成/文字工具
+_spec = importlib.util.spec_from_file_location("r1", os.path.join(HERE, "..", "..", "第1段", "工程", "render.py"))
+r1 = importlib.util.module_from_spec(_spec); sys.modules["r1"] = r1; _spec.loader.exec_module(r1)
 import ink as I
-from render import (W, H, L, place, place_c, put_text, draw_panel, cover, rr_fill, rr_ring, fnt, AMBER, CREAM,
+from r1 import (W, H, L, place, place_c, put_text, draw_panel, cover, rr_fill, rr_ring, fnt, AMBER, CREAM,
                     GREY, SERIF, SANS, SANSB, shadow_alpha)
 
 SRC = r1.SRC
