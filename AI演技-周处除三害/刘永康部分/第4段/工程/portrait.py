@@ -147,8 +147,9 @@ def draw_A(cv, t, st):
         col = col * (0.78 + 0.22 * dots[..., None]) + GOLD_HI * 0.18 * (dots * inten)[..., None]
         rng = np.random.default_rng(5)
         col = col * (0.94 + 0.06 * rng.random(m.shape, dtype=np.float32))[..., None]
-        glow = cv2.GaussianBlur(m, (0, 0), 26) * 0.55
-        put_mask(cv, glow, int(dc[0] - Rr), int(dc[1] - Rr), GOLD, op * 0.5 * dop)
+        gp = 80                                                            # 光晕留边，免得被方框截断
+        glow = cv2.GaussianBlur(np.pad(m, gp), (0, 0), 26) * 0.55
+        put_mask(cv, glow, int(dc[0] - Rr) - gp, int(dc[1] - Rr) - gp, GOLD, op * 0.5 * dop)
         place(cv, L(col.astype(np.float32) * m[..., None], m), int(dc[0] - Rr), int(dc[1] - Rr), op=op * dop)
     # 剪影：从下往上“升”出来
     sq = eio(prog(dq, 0.25, 0.85))

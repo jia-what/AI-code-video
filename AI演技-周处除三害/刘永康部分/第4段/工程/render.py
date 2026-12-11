@@ -746,7 +746,7 @@ def scene_mouth(cv, t):
     if not (GAP_AT <= t < T_JIA + 0.10):
         return
     q_in = eo(prog(t, GAP_AT, GAP_AT + 0.40))
-    q_out = eio(prog(t, T_JIA - 0.22, T_JIA + 0.08))
+    q_out = eio(prog(t, T_JIA - 0.40, T_JIA - 0.16))                 # 赶在金色圆盘长出来之前退干净
     A = t < 159.90
     if A:
         k, s = "gy", min(3.10, max(0.0, (t - GAP_AT) * 0.55))
