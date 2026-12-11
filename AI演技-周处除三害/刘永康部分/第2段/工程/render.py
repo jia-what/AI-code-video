@@ -115,12 +115,15 @@ def pv_person(src):
     return L((o * A[..., None]).astype(np.float32), A.astype(np.float32))
 
 
-def pv_canvas(src, dx=0.0, s=1.0, extra=None):
+def pv_canvas(src, dx=0.0, s=1.0, extra=None, after=None):
     cv = PAPER_IMG.copy()
     place(cv, pv_person(src), dx, 0, s)
     if extra:
         extra(cv)
-    return cv * (1 - VIG) + I.AMB.astype(np.float32) * VIG
+    cv = cv * (1 - VIG) + I.AMB.astype(np.float32) * VIG
+    if after:                                          # 文字画在网点暗角上面，不被网点吃掉
+        after(cv)
+    return cv
 
 
 @functools.lru_cache(maxsize=1)
@@ -682,6 +685,8 @@ def beat_judge(cv, t):
             til = eback(prog(t, T_ZHENGYI, T_ZHENGYI + 0.55), 1.4) if t >= T_ZHENGYI else 0.0
             sc = scale_layer(til)
             place_c(c, sc, 1240, 430 - 24 * (1 - po), op=po)
+
+    def after(c):
         o, k = stamp(t, T_SHENPAN, 0.24, 0.2)
         if o > 0:
             put_text(c, "审判", 1650, 110, 190, INKC, SERIF, vertical=True, op=o, s_=k, shadow=0)
@@ -689,7 +694,7 @@ def beat_judge(cv, t):
         if o > 0:
             put_text(c, "正义", 950, 640, 96, BRNC, SERIF, op=o, s_=k, shadow=0)
 
-    art = pv_canvas(SRC_F, dx, 1.0, extra)
+    art = pv_canvas(SRC_F, dx, 1.0, extra, after)
     if sp < 1:
         m = ink_spread(eio(sp))
         rim = m * (1 - m) * 3.2
@@ -701,11 +706,14 @@ def beat_judge(cv, t):
         return art
     s = lerp(1.0, PG[2] / W, z)
     w, h = int(round(W * s)), int(round(H * s))
+    sig = 1.2 * min(1.0, z * 3)
+    if sig > 0.05:
+        art = cv2.GaussianBlur(art, (0, 0), sig)                         # 缩小时网点不闪
     small = cv2.resize(art, (w, h), interpolation=cv2.INTER_AREA)
     flip = eio(prog(t, 57.10, 57.30))
     if flip > 0:
         small = cv2.resize(small, (max(2, int(w * (1 - flip))), h), interpolation=cv2.INTER_AREA)
-    cx, cy = 960, PG[1] + PG[3] / 2
+    cx, cy = 960, lerp(540, PG[1] + PG[3] / 2, z)
     sa, pad = shadow_alpha(small.shape[1], h, 14)
     place(cv, L(np.zeros(sa.shape + (3,), np.float32), sa * 0.55 * z), cx - small.shape[1] / 2 - pad, cy - h / 2 - pad + 18)
     r = int(14 * z)
@@ -719,7 +727,7 @@ def beat_page(cv, t):
     if t < 57.30 or t >= 64.20:
         return
     flip = eio(prog(t, 57.30, 57.50))
-    outp = eio(prog(t, T_DAN, T_DAN + 0.40))
+    outp = eio(prog(t, T_DAN, T_DAN + 0.32))
     x, y = PG[0] - 420 * outp, PG[1]
     op = 1 - outp
     lab = eo(prog(t, T_KAIPAI, T_KAIPAI + 0.3))
@@ -755,9 +763,9 @@ def page_label():
 
 def beat_chat1(cv, t):
     """63.90–69.80：对话界面，“哭得很大声” → AI 回一段哭到最大值的视频，表演幅度拉满。"""
-    if t < 63.90 or t >= 69.80:
+    if t < 64.02 or t >= 69.80:
         return
-    pin = eo(prog(t, 63.90, 64.32)); pout = eio(prog(t, T_KEZAN, T_KEZAN + 0.40))
+    pin = eo(prog(t, 64.02, 64.42)); pout = eio(prog(t, T_KEZAN, T_KEZAN + 0.40))   # 剧本页先走，窗口再进
     dx, dy = 420 * pout, 60 * (1 - pin)
     op = pin * (1 - pout)
     chat_at(cv, dx, dy, op)
@@ -829,7 +837,7 @@ def beat_chat2(cv, t):
     if t < 72.25 or t >= 82.32:
         return
     pin = eo(prog(t, 72.25, 72.68))
-    mo = eio(prog(t, T_ZHEYE, T_ZHEYE + 0.48))
+    mo = eio(prog(t, T_ZHEYE, T_ZHEYE + 0.30))     # 窗口先退，文档后进，不叠在一起
     dx = 420 * (1 - pin)
     s = 1 - 0.17 * mo
     op = pin * (1 - mo)
@@ -887,7 +895,7 @@ def beat_doc(cv, t):
     """81.82–84.60：SKILL.md，前两步刷高亮，第三步压暗。"""
     if t < T_ZHEYE:
         return
-    p = eio(prog(t, T_ZHEYE + 0.05, T_ZHEYE + 0.50))
+    p = eio(prog(t, T_ZHEYE + 0.16, T_ZHEYE + 0.56))
     head, body = r1.doc_layers()
     hb = np.concatenate([head, body[:DOC[3] - 150]], 0)
     s = 1.06 - 0.06 * p
