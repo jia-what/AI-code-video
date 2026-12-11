@@ -1,5 +1,5 @@
 """第4段素材的人脸关键点（MediaPipe），缓存到 ../检查/lm4.npz。坐标 = 预裁切后、原始分辨率的画面坐标。"""
-import os, sys
+import os, sys, math
 import numpy as np
 HERE = os.path.dirname(os.path.abspath(__file__))
 SEG = os.path.dirname(HERE)
@@ -38,10 +38,49 @@ def build(only=None):
 _LM = None
 
 
+def _gauss1d(x, sigma):
+    """沿第 0 轴做高斯平滑（边缘复制）。"""
+    if sigma <= 0:
+        return x
+    r = int(math.ceil(sigma * 3))
+    w = np.exp(-0.5 * (np.arange(-r, r + 1) / sigma) ** 2); w /= w.sum()
+    xp = np.concatenate([np.repeat(x[:1], r, 0), x, np.repeat(x[-1:], r, 0)], 0)
+    out = np.zeros_like(x)
+    for i, wi in enumerate(w):
+        out += wi * xp[i:i + len(x)]
+    return out
+
+
+def stabilize(pts, fps, s_rigid=0.035, s_shape=0.085):
+    """关键点去抖：整张脸的位置/大小轻平滑（跟得上头动），五官形状重平滑（去掉逐帧抖动）。sigma 以秒计。"""
+    P = pts.astype(np.float64).copy()
+    ok = ~np.isnan(P[:, 0, 0])
+    if ok.sum() < 2:
+        return pts
+    idx = np.arange(len(P))
+    for j in np.where(~ok)[0]:                                  # 空帧：用最近的有效帧补上
+        P[j] = P[idx[ok][np.argmin(np.abs(idx[ok] - j))]]
+    c = P.mean(1)                                               # (N,2)
+    sc = np.sqrt(((P - c[:, None]) ** 2).sum(2).mean(1))        # (N,)
+    shape = (P - c[:, None]) / sc[:, None, None]
+    c = _gauss1d(c, s_rigid * fps); sc = _gauss1d(sc, s_rigid * fps)
+    shape = _gauss1d(shape, s_shape * fps)
+    out = (shape * sc[:, None, None] + c[:, None]).astype(np.float32)
+    out[~ok] = np.nan
+    return out
+
+
+STAB = {   # 去抖强度（秒）：(位置/大小, 五官形状)。动作慢的素材平滑重一点，嘶吼/扭曲这种快的轻一点
+    "fh": (0.07, 0.16), "gy": (0.05, 0.12), "yt": (0.05, 0.12), "dk": (0.05, 0.12),
+    "kq": (0.035, 0.08), "zm": (0.03, 0.06), "qr": (0.035, 0.08),
+}
+
+
 def at(k, src):
     global _LM
     if _LM is None:
-        _LM = dict(np.load(CACHE))
+        _LM = {kk: stabilize(v, CLIPS[kk][4], *STAB.get(kk, (0.035, 0.085))) if kk in CLIPS else v
+               for kk, v in dict(np.load(CACHE)).items()}
     pts = _LM[k]; fps = CLIPS[k][4]
     f = src * fps
     i0 = int(np.clip(np.floor(f), 0, len(pts) - 1)); i1 = min(i0 + 1, len(pts) - 1); a = float(np.clip(f - i0, 0, 1))

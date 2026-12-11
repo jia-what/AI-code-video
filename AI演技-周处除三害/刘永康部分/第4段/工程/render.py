@@ -30,6 +30,42 @@ T0, T1 = 131.90, 180.42
 GAP_AT, GAP = 156.42, 5.0                      # “答案是嘴巴！”之后留 5 秒黑屏
 NFR = int(round((T1 - T0 + GAP) * FPS))
 
+def draw_line(cv, pts, width=4, color=AMBER, op=1.0, glow=0.0):
+    """r1.draw_line 的稳定版：图层左上角取整后再算线的坐标，保留亚像素位置（原版会丢掉 0–1 像素，线逐帧抖）。"""
+    pts = np.array(pts, np.float32)
+    if len(pts) < 2 or op <= 0.003:
+        return
+    pad = int(width * 3 + 20 + glow * 30)
+    x0, y0 = np.floor(pts.min(0) - pad); x1, y1 = pts.max(0) + pad
+    w, h = int(x1 - x0) + 1, int(y1 - y0) + 1
+    if w <= 1 or h <= 1 or w * h > 4e7:
+        return
+    q = 4
+    m = np.zeros((h, w), np.uint8)
+    p = np.round((pts - [x0, y0]) * (1 << q)).astype(np.int32)
+    cv2.polylines(m, [p], False, 255, max(1, int(round(width))), cv2.LINE_AA, shift=q)
+    a = m.astype(np.float32) / 255
+    A = a.copy(); P = a[..., None] * np.asarray(color, np.float32)
+    if glow > 0:
+        g = cv2.GaussianBlur(a, (0, 0), width * 2.5 + 4) * glow
+        P = P + np.asarray(color, np.float32) * g[..., None] * (1 - A)[..., None]; A = A + g * (1 - A)
+    place(cv, L(P.astype(np.float32), A.astype(np.float32)), int(x0), int(y0), op=op)
+
+
+def smooth_pts(pts, n=6):
+    """五官折线 → Catmull-Rom 平滑曲线。"""
+    P = np.asarray(pts, np.float32)
+    P = np.vstack([P[:1], P, P[-1:]])
+    out = []
+    for i in range(1, len(P) - 2):
+        p0, p1, p2, p3 = P[i - 1], P[i], P[i + 1], P[i + 2]
+        for u in np.linspace(0, 1, n, endpoint=False):
+            u2, u3 = u * u, u * u * u
+            out.append(0.5 * ((2 * p1) + (-p0 + p2) * u + (2 * p0 - 5 * p1 + 4 * p2 - p3) * u2 + (-p0 + 3 * p1 - 3 * p2 + p3) * u3))
+    out.append(P[-2])
+    return np.array(out, np.float32)
+
+
 # ------------------------------------------------------------------ 卡点（口播时间）
 T_YOUNI, T_BINGGEN, T_ZHAMAO = 133.34, 133.76, 135.30
 T_KU, T_CHENGDU = 136.48, 137.82
@@ -544,7 +580,7 @@ def cry_part(cv, t):
         img = sharpen(cam.img(clip(k, s)), 0.25)
         for tt in (T_HX, T_DK, T_KONGZHI):                              # 换片：0.14 秒叠化
             q = prog(t, tt, tt + 0.14)
-            if 0 < q < 1:
+            if t >= tt and q < 1:
                 k0, s0, ti0 = cry_clip(tt - 1e-3)
                 img = cry_cam(tt - 1e-3, k0, ti0).img(clip_still(k0, round(s0, 2))) * (1 - q) + img * q
         zq = eio(prog(t, T_WBQ - 0.06, T_WBQ + 0.40))
@@ -557,7 +593,7 @@ def cry_part(cv, t):
             P = cam.pt(T4.at(k, s))
             dq = eio(prog(t, T_WBQ + 0.10, T_WBQ + 0.50))
             for idx in (LIP_OUT, EYE_L_IDX, EYE_R_IDX):
-                draw_line(cv, list(map(tuple, partial(P[idx], dq))), 3, AMBER, op=oq * 0.9, glow=0.35)
+                draw_line(cv, list(map(tuple, partial(smooth_pts(P[idx]), dq))), 3, AMBER, op=oq * 0.9, glow=0.35)
             o, k_ = stamp(t, T_WBQ + 0.05, 0.22, 0.25)
             put_text(cv, "微表情", 110, 330, 140, AMBER, SERIF, op=o * oq, s_=k_, glow=0.35)
     if op_st > 0:
@@ -702,7 +738,7 @@ def eyes_part(cv, t, cam, src):
                 o, k_ = stamp(t, T_ZUIBA, 0.22, 0.35)
                 put_text(cv, "嘴巴！", ROW_LX, y - 92, 150, AMBER, SERIF, op=o, s_=k_, glow=0.45)
                 lq = eio(prog(t, T_ZUIBA + 0.05, T_ZUIBA + 0.40))
-                draw_line(cv, list(map(tuple, partial(P[LIP_OUT], lq))), 4, AMBER, op=0.95, glow=0.5)
+                draw_line(cv, list(map(tuple, partial(smooth_pts(P[LIP_OUT]), lq))), 4, AMBER, op=0.95, glow=0.5)
                 continue
             fade = 1 - 0.55 * eo(prog(t, tt + 0.35, tt + 0.6))
             fade *= 1 - eio(prog(t, T_ZUIBA, T_ZUIBA + 0.3))
@@ -756,7 +792,7 @@ def scene_mouth(cv, t):
         cam = mouth_cam(k, 1.0, t, 159.90, 2.90, 3.10)
     img = sharpen(cam.img(clip(k, s)), 0.35)
     qs = prog(t, 159.90, 160.12)
-    if 0 < qs < 1:
+    if not A and qs < 1:                                              # 换片叠化（含第一帧，免得闪一下）
         s0 = round(min(3.1, (159.90 - GAP_AT) * 0.55), 2)
         p0 = mouth_cam("gy", 1.6, 159.899, GAP_AT, 1.80, 1.95).img(clip_still("gy", s0))
         img = shade(p0, "R", 1150, 1560, 0.88) * (1 - qs) + shade(img, "R", 1150, 1560, 0.88) * qs
@@ -771,8 +807,8 @@ def scene_mouth(cv, t):
         # 抿嘴：唇缝一道金线
         lq = eio(prog(t, T_MCQ - 0.05, T_MCQ + 0.50))
         if lq > 0:
-            draw_line(cv, list(map(tuple, partial(P[LIP_IN_UP], lq))), 4, AMBER, op=oa, glow=0.45)
-            draw_line(cv, list(map(tuple, partial(P[LIP_OUT], lq))), 2, CREAM, op=oa * 0.45)
+            draw_line(cv, list(map(tuple, partial(smooth_pts(P[LIP_IN_UP]), lq))), 4, AMBER, op=oa, glow=0.45)
+            draw_line(cv, list(map(tuple, partial(smooth_pts(P[LIP_OUT]), lq))), 2, CREAM, op=oa * 0.45)
         chars_col(cv, "伤心", COL_A, 140, 52, GREY_L, T_SHX, 0.12, op=oa, font=SANSB)
         for i, ch in enumerate("抿嘴"):
             o, k_ = stamp(t, T_MIN + 0.10 * i, 0.20, 0.25)
@@ -797,11 +833,11 @@ def scene_mouth(cv, t):
         # 微微张开 → 下唇轻颤
         lq = eio(prog(t, T_WWZK - 0.05, T_WWZK + 0.45))
         if lq > 0:
-            draw_line(cv, list(map(tuple, partial(P[LIP_OUT], lq))), 2, CREAM, op=ob * 0.55)
+            draw_line(cv, list(map(tuple, partial(smooth_pts(P[LIP_OUT]), lq))), 2, CREAM, op=ob * 0.55)
         tq = eo(prog(t, T_XCQC - 0.05, T_XCQC + 0.25))
         if tq > 0:
             jit = np.array([0, 3.5 * math.sin(t * 2 * math.pi * 9)], np.float32)
-            draw_line(cv, list(map(tuple, partial(P[LIP_LOW] + jit, tq))), 5, AMBER, op=ob, glow=0.55)
+            draw_line(cv, list(map(tuple, partial(smooth_pts(P[LIP_LOW]) + jit, tq))), 5, AMBER, op=ob, glow=0.55)
         chars_col(cv, "倒吸一口气", COL_A, 140, 110, AMBER, 160.18, 0.15, op=ob, font=SERIF, glow=0.3)
         chars_col(cv, "就写", COL_B, 128, 52, GREY_L, T_JX2, 0.12, op=ob, font=SANSB)
         yb = chars_col(cv, "嘴唇无声地微微张开", COL_B, 276, 64, CREAM, T_ZC2, 0.18, op=ob, font=SERIF_B)
@@ -983,7 +1019,9 @@ def draw_face(cv, P, xf, t, draw=1.0, op=1.0, lit=None, breath=0.0, keep=None, a
         if wob > 0 and name in FEATS:
             c = pts.mean(0)
             k = np.arange(len(pts))
-            pts = c + (pts - c) * (1 + 0.10 * wob) + np.stack([np.sin(k * 1.9 + t * 11), np.cos(k * 1.3 + t * 9)], -1) * 4 * wob
+            # 扭曲感：慢一点的整体起伏（原来逐点高频抖，看着跳）
+            pts = c + (pts - c) * (1 + 0.08 * wob * (0.6 + 0.4 * math.sin(t * 7.0))) + \
+                np.stack([np.sin(k * 0.9 + t * 5.0), np.cos(k * 0.7 + t * 4.2)], -1) * 2.2 * wob
         e = eo(q)
         kind = "eye" if name.startswith("eye") else "lip" if name in ("lips", "mouth") else "brow" if name.startswith("brow") else ""
         lv = lit.get(kind, 0.0) if kind else 0.0
@@ -995,7 +1033,8 @@ def draw_face(cv, P, xf, t, draw=1.0, op=1.0, lit=None, breath=0.0, keep=None, a
         if fill_feats and kind == "lip" and name == "lips" and q >= 1:
             fill_poly(cv, pts, LIPC * (1 - 0.25 * lv) + AMBER * 0.25 * lv, o_ * (0.55 + 0.40 * lv) * float(fill_feats), 1.2,
                       glow=0.4 * lv)
-        draw_line(cv, partial(pts, e), 3.2 if name in FEATS else 2.8, col, o_ * (0.88 + 0.12 * lv), glow=0.25 + 0.35 * lv)
+        draw_line(cv, partial(smooth_pts(pts) if len(pts) > 3 else pts, e), 3.2 if name in FEATS else 2.8, col,
+                  o_ * (0.88 + 0.12 * lv), glow=0.25 + 0.35 * lv)
         if kind == "eye" and q >= 1:
             ic = 468 if name == "eye0" else 473
             ir = 469 if name == "eye0" else 474
@@ -1245,7 +1284,7 @@ def rules_part(cv, t):
         yl = lerp(-10, ytop, sq)
         cv[:max(0, int(yl))] *= 1 - 0.40 * o
         draw_line(cv, [(0, yl), (W, yl)], 2.5, AMBER, 0.85 * o, glow=0.4)
-        u = kq_xf(P[LIP_LOW])
+        u = kq_xf(smooth_pts(P[LIP_LOW]))
         cu = u.mean(0)
         u = cu + (u - cu) * 1.10 + np.array([0, 16])
         uq = eio(prog(t, 172.92, 173.40))
@@ -1549,7 +1588,7 @@ def make_wav():
 
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第1版"
+    name = "第2版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)
