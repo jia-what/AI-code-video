@@ -38,7 +38,7 @@ T_NAYI, T_NIDE = 14.44, 15.66
 T_CHEDI, T_GAOBIE, T_JIANGYING, T_SULIAO = 16.65, 17.07, 17.40, 17.87
 T_ZHUANYE = 18.67
 T_DIAN, T_ZAN, T_SHOU, T_CANG, T_KAIJIANG = 21.64, 21.71, 21.88, 21.98, 22.40
-CD_IN = 12.14                                  # 原片入点：12.13 秒原片切到特写，之前是全景
+CD_IN = 12.01                                  # 原片入点：12.00 秒原片切到特写，之前是全景（60 帧不跳帧版）
 
 
 # ------------------------------------------------------------------ 缓动
@@ -113,8 +113,8 @@ def R(name):
         cd_pre = "crop=iw:ih*0.76:0:0,crop=ih*16/9:ih"          # 去掉原片硬字幕后裁回 16:9
         spec = {
             "bg": (s("动态灰场背景.mp4"), 1920, 1080, ""),
-            "cd": (s("倒计时原片/倒计时原片-1.mov"), 1920, 1080, cd_pre),
-            "cd_card": (s("倒计时原片/倒计时原片-1.mov"), 960, 540, cd_pre),
+            "cd": (s("倒计时原片/倒计时原片-60帧不跳帧.mp4"), 1920, 1080, cd_pre),
+            "cd_card": (s("倒计时原片/倒计时原片-60帧不跳帧.mp4"), 960, 540, cd_pre),
             "e0": (s("开头的5个情绪片段/轻蔑-1(1).mov"), 1388, 780, ""),
             "e1": (s("开头的5个情绪片段/委屈-1.mov"), 1388, 780, ""),
             "e2": (s("开头的5个情绪片段/不舍-1.mov"), 1388, 780, ""),
@@ -728,7 +728,7 @@ def card_content(k, t):
     iw, ih = CARD_W - 24, 470
     lt = t - CARD_T[k]
     if k == 0:
-        return cover(R("cd_card").get(2.0 + max(0, lt)), iw, ih, cx=0.5, cy=0.3, zoom=1.15)
+        return cover(R("cd_card").get(1.93 + max(0, lt)), iw, ih, cx=0.5, cy=0.3, zoom=1.15)
     if k == 1:
         return cover(R("cry").get(0.5 + max(0, lt)), iw, ih, cx=0.5, cy=0.25, zoom=1.1)
     hw = iw // 2

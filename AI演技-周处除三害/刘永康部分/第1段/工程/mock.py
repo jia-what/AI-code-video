@@ -121,7 +121,7 @@ CLIPS5 = [("轻蔑", "开头的5个情绪片段/轻蔑-1(1).mov", 1.25, 0.50),
           ("不舍", "开头的5个情绪片段/不舍-1.mov", 3.4, 0.50),
           ("惊恐", "开头的5个情绪片段/惊恐-1.mov", 0.6, 0.50),
           ("期待", "开头的5个情绪片段/期待-1.mov", 3.1, 0.50)]
-COUNTDOWN = os.path.join(SRC, "倒计时原片/倒计时原片-1.mov")
+COUNTDOWN = os.path.join(SRC, "倒计时原片/倒计时原片-60帧不跳帧.mp4")
 
 
 def editor(base, x, y, w, h, lines, cursor_line=None, title="陈桂林.skill"):

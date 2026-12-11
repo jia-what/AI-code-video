@@ -31,7 +31,7 @@ BRNC = tuple(float(c) for c in I.BRN)
 RED = np.array([226, 92, 62], np.float32) / 255
 CD_PRE = "crop=iw:ih*0.76:0:0,crop=ih*16/9:ih"
 CRY_PRE = "crop=iw*0.62:ih*0.77:iw*0.17:ih*0.09"        # 水印从右下跳到左上，居中裁掉两处
-P_CD = os.path.join(SRC, "倒计时原片/倒计时原片-1.mov")
+P_CD = os.path.join(SRC, "倒计时原片/倒计时原片-60帧不跳帧.mp4")      # 用户提供的 4K 60 帧原片（旧版是 30 帧重复帧、有闪帧）
 P_QM = os.path.join(SRC, "他轻蔑、戏谑地开始倒数，越喊越大声.mp4")
 P_CRY = os.path.join(SRC, "夸张哭泣视频制作.mp4")
 P_BG = os.path.join(SRC, "动态灰场背景.mp4")
@@ -44,9 +44,9 @@ T_CHADIAN, T_BAOCHOU = 28.92, 31.77
 T_SHAWAN, T_SUOYOU, T_XINAO = 32.46, 33.80, 35.36
 T_ZHECAI, T_DAKAI, T_HAOXIN, T_10MIAO = 35.75, 36.30, 37.58, 38.38
 T_RUGUO, T_XIECHENG = 39.29, 40.97
-CD_IN, CD_LEN = 26.20, 14.95          # 口播 26.20 = 倒计时原片 0.00，1 倍速放完（十到一一个不少）
-QM_IN, QM_LEN = 41.15, 5.04           # 原片放完接 AI 复刻片，也是 1 倍速（可直接铺它的原声）
-WIPE0, WIPE1 = 41.02, 41.52           # 扫描线衔接
+CD_IN, CD_LEN = 26.20, 14.83          # 口播 26.20 = 倒计时原片 0.00，1 倍速放完（十到一一个不少）
+QM_IN, QM_LEN = 41.03, 5.04           # 原片放完（41.03）直接接 AI 复刻片，也是 1 倍速（可直接铺它的原声）
+WIPE0, WIPE1 = 40.92, 41.42           # 扫描线衔接
 T_AIZHI, T_KEBAN, T_JIANGYING = 44.45, 45.83, 46.31
 T_FANGUAN = 47.34
 T_YINWEI, T_SHENPAN, T_ZHENGYI = 52.81, 54.71, 55.77
@@ -504,9 +504,9 @@ def corner_tag(cv, t):
 
 # ------------------------------------------------------------------ 原片 vs AI 复刻：聚焦表情，跟脸的小标记
 LEFT = (60, 100, 880, 780); RIGHT = (980, 100, 880, 780)          # 底边 880，避开字幕带
-CMP = [("胜券在握", 48.82, 0.10, "mouth"), ("狡黠", 50.00, 5.40, "eyes"),
-       ("愤怒", 50.95, 12.14, "brows"), ("漫不经心", 51.59, 9.00, "mouth")]
-PRE_SRC, FREEZE_SRC = 2.00, 10.40
+CMP = [("胜券在握", 48.82, 0.10, "mouth"), ("狡黠", 50.00, 5.33, "eyes"),
+       ("愤怒", 50.95, 12.01, "brows"), ("漫不经心", 51.59, 8.87, "mouth")]
+PRE_SRC, FREEZE_SRC = 1.93, 10.27
 QM_RESTART = 47.72
 S_CD, S_QM = 0.81, 1.46               # 两边脸差不多大
 PARTS = {"mouth": [F.LIPS], "eyes": [F.EYE_L, F.EYE_R], "brows": [F.BROW_L, F.BROW_R]}
@@ -1215,9 +1215,9 @@ def _pipeline(cv, t, X, Y, op):
     vx, vy, vw, vh = X2 + 30, Y0 + 120, PIPE_W - 60, 270
     vp = eo(prog(t, T_STEPS[2], T_STEPS[2] + 0.3))
     if t >= T_RANG + 0.6:
-        src = 5.40 + max(0.0, t - T_STEPS[2])
-        fr8 = RR("cd").get(min(src, 7.5))
-        fc = face_center("cd", 5.40, 6.60)
+        src = 5.33 + max(0.0, t - T_STEPS[2])
+        fr8 = RR("cd").get(min(src, 7.4))
+        fc = face_center("cd", 5.33, 6.53)
         sv = vh / 1080 * 1.55
         cxv, cyv = clamp_center(fc[0], fc[1] - 40, sv, vw, vh, W, H)
         img = view(fr8, vw, vh, cxv, cyv, sv)
@@ -1311,7 +1311,7 @@ def render_range(a, b, out):
 
 def main():
     chk = os.path.join(SEG, "检查"); os.makedirs(chk, exist_ok=True)
-    name = "第2版"
+    name = "第3版"
     if "--still" in sys.argv:
         for v in sys.argv[sys.argv.index("--still") + 1:]:
             t = float(v)

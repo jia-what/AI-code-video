@@ -12,7 +12,7 @@ SRC = os.path.join(HERE, "..", "..", "..", "素材包")
 CACHE = os.path.join(SEG, "检查", "landmarks.npz")
 MODEL = "/tmp/claude-0/s/406207035541/scratchpad/models/face_landmarker.task"
 CD_PRE = "crop=iw:ih*0.76:0:0,crop=ih*16/9:ih"
-CD_CUTS = [1.733, 1.75, 4.417, 5.35, 7.583, 8.583, 10.633, 12.133]      # 原片镜头切点（秒）
+CD_CUTS = [4.35, 5.283, 7.5, 8.467, 10.5, 12.0]                      # 原片镜头切点（秒，60 帧不跳帧版）
 
 # 轮廓（MediaPipe FaceMesh 索引）
 LIPS = [61, 185, 40, 39, 37, 0, 267, 269, 270, 409, 291, 375, 321, 405, 314, 17, 84, 181, 91, 146, 61]
@@ -70,7 +70,7 @@ def _smooth(pts, fps, cuts):
 
 
 def build():
-    cd = _smooth(_detect(os.path.join(SRC, "倒计时原片/倒计时原片-1.mov"), CD_PRE, 1920, 1080), 60, CD_CUTS)
+    cd = _smooth(_detect(os.path.join(SRC, "倒计时原片/倒计时原片-60帧不跳帧.mp4"), CD_PRE, 1920, 1080), 60, CD_CUTS)
     qm = _smooth(_detect(os.path.join(SRC, "他轻蔑、戏谑地开始倒数，越喊越大声.mp4"), "null", 1280, 720), 24, [])
     os.makedirs(os.path.dirname(CACHE), exist_ok=True)
     np.savez_compressed(CACHE, cd=cd, qm=qm)

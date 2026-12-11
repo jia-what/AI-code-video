@@ -14,7 +14,7 @@ from r1 import (W, H, L, place, place_c, put_text, draw_panel, cover, rr_fill, r
 
 SRC = r1.SRC
 OUT = os.path.join(HERE, "..", "方案草图"); os.makedirs(OUT, exist_ok=True)
-CD = os.path.join(SRC, "倒计时原片/倒计时原片-1.mov")
+CD = os.path.join(SRC, "倒计时原片/倒计时原片-60帧不跳帧.mp4")
 QM = os.path.join(SRC, "他轻蔑、戏谑地开始倒数，越喊越大声.mp4")
 CRY = os.path.join(SRC, "夸张哭泣视频制作.mp4")
 INKC = tuple(float(c) for c in I.INK)
