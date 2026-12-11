@@ -204,7 +204,7 @@ def scene_film(t):
     keep = 0.0 if t > SCAN1 + 0.15 else 0.20 * (1 - eio(prog(t, SCAN0, SCAN1 + 0.15)))
     cv = B * (1 - keep) + film * keep
     cv = cv * (1 - reveal) + qm * reveal
-    draw_mesh(cv, P, 1 - eio(prog(t, 2.42, 2.66)), line_op=0.32 * (1 - 0.5 * reveal))
+    draw_mesh(cv, P, 1 - eio(prog(t, 2.34, 2.56)), line_op=0.32 * (1 - 0.5 * reveal))
     return cv
 
 
@@ -296,8 +296,30 @@ def tile_geom(i, t):
     return (X, Y, Wd, Hd), (CX, CY, SW, SH), op * (1 - out)
 
 
+def _grow(pts, k, px):
+    """轮廓从中心往外撑开一点，线画在五官外沿，不压住眼睛和嘴。"""
+    c = pts.mean(0)
+    v = pts - c
+    n = np.linalg.norm(v, axis=1, keepdims=True) + 1e-6
+    return c + v * k + v / n * px
+
+
+def _smooth(pts, n=2):
+    """Chaikin 细分两次，折线变圆滑。"""
+    closed = np.allclose(pts[0], pts[-1])
+    for _ in range(n):
+        a, b = pts[:-1], pts[1:]
+        q = np.empty((2 * len(a), 2), np.float32); q[0::2] = a * 0.75 + b * 0.25; q[1::2] = a * 0.25 + b * 0.75
+        pts = np.vstack([q, q[:1]]) if closed else np.vstack([pts[:1], q, pts[-1:]])
+    return pts
+
+
 def contour_groups(P):
-    return [[P[F.BROW_L], P[F.BROW_R]], [P[F.EYE_L], P[F.EYE_R]], [P[F.LIPS]]]
+    d = np.linalg.norm(P[263] - P[33])                     # 眼距，按脸的大小定外撑距离
+    brows = [P[F.BROW_L] + [0, -0.06 * d], P[F.BROW_R] + [0, -0.06 * d]]
+    eyes = [_grow(P[F.EYE_L], 1.15, 0.05 * d), _grow(P[F.EYE_R], 1.15, 0.05 * d)]
+    lips = [_grow(P[F.LIPS], 1.0, 0.045 * d)]
+    return [[_smooth(p) for p in g] for g in (brows, eyes, lips)]
 
 
 def scene_converge(t):
@@ -319,13 +341,13 @@ def scene_converge(t):
             q = eo(prog(t, d0 + 0.10 * g, d0 + 0.10 * g + 0.35))
             if q <= 0:
                 continue
-            dy = [-14, 0, 14][g] * lay_q
+            dy = [-7, 0, 5][g] * lay_q
             lit = clamp((t - (T_CENGCI + 0.12 * g + 0.04 * i)) / 0.15)
             col = CREAM * (1 - lit) + AMBER * lit if lay_q > 0 else CREAM
-            w_ = 3 + 1.2 * lit
+            w_ = 1.7 + 0.3 * lit
             for pts in grp:
                 pts = pts + [0, dy]
-                draw_line(cv, partial(pts, q), w_, col, op * (0.9 if lit == 0 else 1.0), glow=0.25 + 0.35 * lit)
+                draw_line(cv, partial(pts, q), w_, col, op * (0.62 + 0.16 * lit), glow=0.06 + 0.08 * lit)
         # 情绪名
         lab_q = eo(prog(t, CV0 + 0.35 + 0.05 * i, CV0 + 0.65 + 0.05 * i))
         if lab_q > 0 and not full:
