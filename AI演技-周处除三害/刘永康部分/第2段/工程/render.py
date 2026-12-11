@@ -1032,7 +1032,7 @@ def left_shade():
 
 
 def beat_motive(cv, t):
-    """69.38–72.66：演员动机原片（1 倍速）。“演员”框住脸 = 演技；“哪想得出来”从头顶拉出虚线 → “动机？”。"""
+    """69.38–72.66：演员动机原片（1 倍速）。“演员”框住脸；“哪想得出来”从头顶拉出虚线 → “动机？”。"""
     if t < 69.38 or t >= 72.66:
         return cv
     fr = dj_frame(t)
@@ -1049,10 +1049,6 @@ def beat_motive(cv, t):
         box = (x0 - 34, y0 - 46, x1 + 34, y1 + 24)
         bp = prog(t, T_YANYUAN, T_YANYUAN + 0.3)
         brk(fr, box, bp, AMBER, 64, 5, 1.0, glow=0.35)
-        lo, k = stamp(t, T_YANYUAN + 0.12, 0.22, 0.2)
-        if lo > 0:
-            tw = fnt(SANSB, 72).getlength("演技")
-            put_text(fr, "演技", box[0] - 30 - tw, box[3] - 96, 72, tuple(AMBER), SANSB, op=lo, s_=k)
         # 动机：从头顶拉出虚线
         top = P[10] + [0, -40]
         end = np.array([450.0, 350.0])
